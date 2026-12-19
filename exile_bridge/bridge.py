@@ -399,6 +399,25 @@ def run_macro(cfg: dict, name: str) -> None:
             sleep_ms(float(arg))
 
 
+def run_action(cfg: dict, action: str, key: str | None = None) -> None:
+    """Run a hotkey action ("price-check", "show-tool", "macro NAME").
+
+    `key` is the hotkey that triggered it: when the game isn't focused, it's
+    passed on to the focused app instead.
+    """
+    if key and passthrough(cfg, key):
+        return
+    words = action.split()
+    if words == ["price-check"]:
+        price_check(cfg)
+    elif words == ["show-tool"]:
+        show_tool(cfg)
+    elif len(words) == 2 and words[0] == "macro":
+        run_macro(cfg, words[1])
+    else:
+        raise UserError(f"Unknown action {action!r}: use price-check, show-tool or macro NAME.")
+
+
 def passthrough(cfg: dict, key: str) -> bool:
     """Re-send a bound key to the focused window when it isn't the game.
 

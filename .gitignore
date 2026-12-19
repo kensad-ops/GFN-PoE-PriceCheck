@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 # your own config holds your private Google Doc link
 config.toml
+
+# build output
+build/
+dist/

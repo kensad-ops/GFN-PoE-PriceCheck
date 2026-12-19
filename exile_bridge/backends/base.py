@@ -58,6 +58,7 @@ class Platform:
     # `exile-bridge --passthrough KEY ACTION`); False if the tray grabs them itself.
     hotkeys_external = True
     unsupported_hint = ""          # added to "not supported" errors
+    notifier: Callable[[str, str], None] | None = None  # set by the tray: notifier(message, urgency)
 
     def _unsupported(self, what: str):
         raise UserError(f"{what} isn't supported on {self.label} yet{self.unsupported_hint}.")
@@ -151,6 +152,17 @@ class Platform:
 
     def ensure_hotkeys(self, cfg: dict) -> None:
         """At tray start: install hotkeys if they never were (no reload)."""
+
+    def start_hotkeys(self, cfg: dict, callback: Callable[[str, str], None]) -> list[str]:
+        """Only when hotkeys_external is False: grab the [hotkeys] keys in the tray.
+
+        callback(key, action) is called on a background thread for each press.
+        Returns the keys that couldn't be registered.
+        """
+        return []
+
+    def stop_hotkeys(self) -> None:
+        pass
 
     # ----- tray integration
 

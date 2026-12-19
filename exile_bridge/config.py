@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tomllib
 
 from . import paths
@@ -29,7 +30,8 @@ DEFAULTS: dict = {
     },
     "attach": {"mode": "rename", "title": ""},
     "trade_tool": {
-        "class": r"(?i)^(awakened-poe-trade|exiled-exchange-2)$",
+        # Linux: window class "exiled-exchange-2"; Windows: program "Exiled Exchange 2.exe".
+        "class": r"(?i)^(awakened[- ]poe[- ]trade|exiled[- ]exchange[- ]2)$",
         "overlay_key": "SHIFT, space",
         "price_check_key": "CTRL ALT, D",
         "hide_when_idle": True,
@@ -82,6 +84,15 @@ DEFAULTS: dict = {
     },
 }
 
+if sys.platform == "win32":
+    # EE2/APT register Shift+Space themselves, and Windows gives a hotkey to one
+    # program only. Hiding the overlay is for Linux compositors (direct scanout);
+    # --ozone-platform is a Linux (X11/Wayland) flag.
+    del DEFAULTS["hotkeys"]["SHIFT + space"]
+    DEFAULTS["trade_tool"]["hide_when_idle"] = False
+    for _tool in ("apt", "ee2"):
+        DEFAULTS["tools"][_tool]["args"] = ["--no-updates"]
+
 # Tables whose keys are user data: the user's table replaces the default one
 # instead of being merged into it, so deleted entries stay deleted.
 _REPLACE_TABLES = {("hotkeys",), ("macros",)}
@@ -99,10 +110,14 @@ def _merge(base: dict, override: dict, path: tuple = ()) -> dict:
 
 
 def ensure_config() -> None:
-    """Create the config file from the commented example if there is none."""
+    """Create the config file if there is none: from the commented example on
+    Linux, from the defaults elsewhere (the example's values are Linux ones)."""
     if not paths.CONFIG_FILE.exists():
         paths.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(paths.EXAMPLE_CONFIG, paths.CONFIG_FILE)
+        if sys.platform == "win32":
+            save(DEFAULTS)
+        else:
+            shutil.copyfile(paths.EXAMPLE_CONFIG, paths.CONFIG_FILE)
 
 
 def load() -> dict:

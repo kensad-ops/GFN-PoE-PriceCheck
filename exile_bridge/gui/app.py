@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import sys
+import threading
 
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontDatabase, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QMenu, QMessageBox, QPlainTextEdit,
@@ -18,6 +19,11 @@ from .logviewer import LogViewer
 from .settings import SettingsDialog
 
 SERVER_NAME = f"{APP}-tray"
+
+
+class _ThreadSignals(QObject):
+    """Carries messages from background threads to the tray (Qt widgets are GUI-thread only)."""
+    message = Signal(str, bool)
 
 
 class CheckDialog(QDialog):
@@ -82,6 +88,18 @@ class Tray:
         self.events = self.platform.focus_watcher(self.on_focus_event)
         self.recheck_timer = QTimer(singleShot=True, timeout=self.check_visibility)
         self.platform.ensure_hotkeys(self.cfg)
+
+        # Where the tray handles hotkeys itself (Windows), actions run here.
+        self.signals = _ThreadSignals()
+        self.signals.message.connect(self._show_message)
+        self.platform.notifier = lambda text, urgency: self.signals.message.emit(text, urgency == "critical")
+        self._action_lock = threading.Lock()
+        if not self.platform.hotkeys_external:
+            failed = self.platform.start_hotkeys(self.cfg, self.on_hotkey)
+            if failed:
+                QTimer.singleShot(1500, lambda: self.message(
+                    "Couldn't register these hotkeys: " + ", ".join(failed) + ". Change them in Settings > Hotkeys.",
+                    error=True))
         g = self.cfg["general"]
         if g["launch_tool_on_start"]:
             QTimer.singleShot(500, self.launch_active)
@@ -116,6 +134,31 @@ class Tray:
             if tools.is_running(t):
                 lines.append(f"{t.name}: running")
         self.tray.setToolTip("\n".join(lines))
+
+    def _show_message(self, text: str, error: bool) -> None:
+        icon = QSystemTrayIcon.Warning if error else QSystemTrayIcon.Information
+        self.tray.showMessage(APP_NAME, text, icon, 6000)
+
+    def on_hotkey(self, key: str, action: str) -> None:
+        """A hotkey the tray registered (hotkey thread): run its action on a worker thread."""
+        if not self._action_lock.acquire(blocking=False):
+            log.info("%s: ignored, another action is still running", action)
+            return
+        cfg = self.cfg
+
+        def work():
+            try:
+                bridge.run_action(cfg, action, key)
+            except UserError as e:
+                log.error("%s: %s", action, e)
+                bridge.notify(cfg, str(e), "critical")
+            except Exception:
+                log.exception("%s failed", action)
+                bridge.notify(cfg, f"{action} failed, see the log", "critical")
+            finally:
+                self._action_lock.release()
+
+        threading.Thread(target=work, name="action", daemon=True).start()
 
     def on_focus_event(self, window_id: str) -> None:
         if visibility.enabled(self.cfg):
@@ -366,6 +409,7 @@ class Tray:
             for t in tools.TOOLS.values():
                 tools.stop(t)
         log.info("tray: quit")
+        self.platform.stop_hotkeys()
         self.tray.hide()
         self.app.quit()
 

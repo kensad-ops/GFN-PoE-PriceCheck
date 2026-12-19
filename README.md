@@ -49,6 +49,7 @@ AutoIt tool, with more on top:
 - [How it works](#how-it-works)
 - [Requirements](#requirements)
 - [Install](#install)
+- [Windows (experimental)](#windows-experimental)
 - [Setup](#setup)
 - [Using it](#using-it)
 - [Configuration](#configuration)
@@ -189,6 +190,47 @@ require("exile-bridge")
 Make sure `~/.local/bin` is on your `PATH` if you want to type `exile-bridge` in a terminal. The binds
 work either way.
 
+## Windows (experimental)
+
+> [!CAUTION]
+> The Windows version is new and **untested on a real game so far**. It's on the `cross-platform`
+> branch only.
+
+It's a packaged program: **no Python needed**.
+
+1. Get `exile-bridge-windows.zip`: on GitHub, **Actions** > **Windows build** > the latest run >
+   **Artifacts**. (Or build it yourself, see below.)
+2. Unzip it anywhere and run `exile-bridge.exe` from the `exile-bridge` folder. Keep the folder
+   together: the `.exe` needs the `_internal` folder next to it. SmartScreen may warn because the
+   `.exe` isn't signed: **More info** > **Run anyway**.
+3. Set it up as in [Setup](#setup). The tray icon may be hidden behind the **^** arrow next to the
+   clock.
+
+Differences from Linux:
+
+- **Hotkeys belong to the tray**: they work only while it runs, and the tray runs the price check
+  itself (no new process per key press). When the game isn't focused, the key is passed on to the
+  app you're using.
+- **No Shift+Space hotkey** by default: the trade tool registers Shift+Space itself, and Windows
+  gives a hotkey to one program only.
+- **The trade tool isn't hidden** when idle by default (that's for Linux compositors).
+- The trade tools are the official **portable .exe** files, downloaded and updated like the AppImages
+  on Linux.
+- Files: settings in `%APPDATA%\exile-bridge`, downloads and logs in `%LOCALAPPDATA%\exile-bridge`.
+  "Start on login" adds an entry under `HKCU\...\CurrentVersion\Run`.
+
+To build the `.exe` yourself (Python 3.12 on Windows):
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\pip install -r packaging\windows\requirements.txt
+.venv\Scripts\python packaging\windows\build.py
+```
+
+The result is `dist\exile-bridge\` and `dist\exile-bridge-windows.zip`. GitHub Actions
+(`.github/workflows/windows.yml`) builds it and tests the Windows backend on every push to the
+`cross-platform` branch.
+
 ## Setup
 
 1. **Start the tray**: "Exile Bridge" in your app launcher, or `exile-bridge`. Click the icon for
@@ -296,7 +338,9 @@ the actual locations.
 
 ```
 exile-bridge                 launcher script (works through a symlink)
-install.sh                   per-user installer
+install.sh                   per-user installer (Linux)
+packaging/windows/           Windows .exe build (PyInstaller), smoke test
+.github/workflows/           GitHub Actions: Windows build and test
 hypr/exile-bridge.lua        Hyprland module: binds + window rules, loaded with require()
 exile_bridge/
 ├── __init__.py              name and version
@@ -315,7 +359,7 @@ exile_bridge/
 │   ├── linux.py             shared Linux parts: processes, notifications, autostart, clipboard
 │   ├── x11.py               X11/XWayland: renaming windows (xprop), focus repair (python-xlib)
 │   ├── hyprland/            the Hyprland backend: IPC, keys, binds file, focus events
-│   └── windows.py           Windows: skeleton, not written yet
+│   └── windows.py           the Windows backend: Win32 through ctypes
 ├── data/
 │   ├── config.example.toml  commented config reference
 │   └── exile-bridge.svg     icon

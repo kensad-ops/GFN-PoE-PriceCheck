@@ -12,6 +12,8 @@ from . import APP, APP_NAME, backends, paths
 
 def command_path() -> str:
     """How hotkeys and autostart should run us: the ~/.local/bin link if there is one."""
+    if getattr(sys, "frozen", False):  # packaged .exe (PyInstaller)
+        return sys.executable
     found = shutil.which(APP)
     if found:
         return found
