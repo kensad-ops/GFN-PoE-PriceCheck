@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFontDatabase, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QMenu, QMessageBox, QPlainTextEdit,
@@ -376,17 +376,20 @@ class Tray:
         self.app.quit()
 
 
-class HyprEvents:
+class HyprEvents(QObject):
     """Reads Hyprland's event socket (.socket2.sock) and calls back for each event."""
 
-    def __init__(self, callback):
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
         self.callback = callback
         self.buffer = b""
-        self.sock = QLocalSocket()
+        # Socket and timer are children, so they're destroyed together: on
+        # quit the socket's "disconnected" signal can't reach a deleted timer.
+        self.sock = QLocalSocket(self)
         self.sock.readyRead.connect(self._read)
         self.sock.disconnected.connect(self._reconnect_later)
         self.sock.errorOccurred.connect(lambda _err: self._reconnect_later())
-        self.retry = QTimer(singleShot=True, interval=3000, timeout=self._connect)
+        self.retry = QTimer(self, singleShot=True, interval=3000, timeout=self._connect)
         self._connect()
 
     def _connect(self) -> None:
@@ -399,8 +402,11 @@ class HyprEvents:
         self.sock.connectToServer(f"{runtime}/hypr/{sig}/.socket2.sock")
 
     def _reconnect_later(self) -> None:
-        if not self.retry.isActive():
-            self.retry.start()
+        try:
+            if not self.retry.isActive():
+                self.retry.start()
+        except RuntimeError:  # being destroyed (tray quitting)
+            pass
 
     def _read(self) -> None:
         self.buffer += bytes(self.sock.readAll())
