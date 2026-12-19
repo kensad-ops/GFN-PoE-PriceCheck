@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import time
 
 from .config import UserError
 
@@ -66,6 +67,15 @@ def cursor_pos() -> tuple[int, int]:
     return int(pos["x"]), int(pos["y"])
 
 
+def focus_window(address: str, settle_ms: float = 15) -> None:
+    """Give a window keyboard focus, if it doesn't have it already."""
+    active = active_window()
+    if active and active.get("address") == address:
+        return
+    dispatch(f"hl.dsp.focus({{window={lua_str('address:' + address)}}})")
+    time.sleep(settle_ms / 1000)
+
+
 def move_cursor(x: int, y: int) -> None:
     dispatch(f"hl.dsp.cursor.move({{x={int(x)}, y={int(y)}}})")
 
@@ -89,9 +99,47 @@ def parse_key(spec: str) -> tuple[str, str]:
     return " ".join(mods.upper().split()), key.strip()
 
 
-def send_shortcut(spec: str, target: str = "activewindow") -> None:
+_MOD_KEYS = {"SHIFT": "Shift_L", "CTRL": "Control_L", "CONTROL": "Control_L", "ALT": "Alt_L",
+             "SUPER": "Super_L", "WIN": "Super_L", "LOGO": "Super_L", "MOD4": "Super_L"}
+
+
+def send_shortcut(spec: str, target: str = "activewindow", hold_ms: float = 20) -> None:
+    """Press a key combination as real key events.
+
+    Hyprland's send_shortcut only marks modifiers as held alongside the key;
+    it never sends the Ctrl/Shift/Alt key presses. GeForce NOW forwards raw
+    key presses to the remote PC, so the game would see a plain "a" instead
+    of Ctrl+A. So each modifier is pressed for real (send_key_state), the
+    held-modifier state is passed along too (X11 global hotkeys check it),
+    and everything is released in reverse order.
+
+    send_key_state ignores its window argument and always types into the
+    focused window, so the target window is focused first. Otherwise keys
+    meant for the game land in the trade tool whenever it has focus.
+    """
     mods, key = parse_key(spec)
-    dispatch(f"hl.dsp.send_shortcut({{mods={lua_str(mods)}, key={lua_str(key)}, window={lua_str(target)}}})")
+    mod_names = mods.split()
+    for m in mod_names:
+        if m not in _MOD_KEYS:
+            raise UserError(f"Unknown modifier {m!r} in {spec!r}: use SHIFT, CTRL, ALT or SUPER.")
+    if target.startswith("address:"):
+        focus_window(target.removeprefix("address:"))
+
+    def key_state(k: str, state: str, held: list[str]) -> None:
+        dispatch(f"hl.dsp.send_key_state({{mods={lua_str(' '.join(held))}, key={lua_str(k)}, "
+                 f"state={lua_str(state)}}})")
+
+    held: list[str] = []
+    for m in mod_names:
+        key_state(_MOD_KEYS[m], "down", held)
+        held.append(m)
+    key_state(key, "down", held)
+    if hold_ms:
+        time.sleep(hold_ms / 1000)  # let the remote game see the combination
+    key_state(key, "up", held)
+    for m in reversed(mod_names):
+        held.remove(m)
+        key_state(_MOD_KEYS[m], "up", held)
 
 
 # --------------------------------------------------------------------------- windows

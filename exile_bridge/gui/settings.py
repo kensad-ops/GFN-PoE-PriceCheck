@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QRadioButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from .. import bridge, config, desktop, hypr, paths, tools
+from .. import attach, bridge, config, desktop, hypr, paths, tools
 from ..config import UserError
 from . import workers
 
@@ -392,12 +392,34 @@ class SettingsDialog(QDialog):
         form.addRow("<b>GeForce NOW game window</b>", pick)
         form.addRow("Class:", self.game_class)
         form.addRow("Title:", self.game_title)
+        self.attach_mode = QComboBox()
+        self.attach_mode.addItem("Rename the window to what the trade tool looks for (recommended)", "rename")
+        self.attach_mode.addItem("Don't rename", "off")
+        self.attach_mode.setCurrentIndex(max(0, self.attach_mode.findData(self.cfg["attach"]["mode"])))
+        self.attach_title = QLineEdit(self.cfg["attach"]["title"])
+        self.attach_title.setPlaceholderText(
+            "automatic: \"{}\" for PoE 2, \"{}\" otherwise".format(
+                attach.tool_window_title("ee2"), attach.tool_window_title("apt")))
         form.addRow(_note(
-            "The trade tool finds the game by an exact title match: set its 'Window title' setting to the "
-            "window's full title. GeForce NOW must run under XWayland for APT/EE2 to see it."
+            "APT and EE2 attach only to a window whose title is exactly their 'Window title' setting "
+            "(\"Path of Exile\" / \"Path of Exile 2\"), and that setting can't be reached before they attach. "
+            "GeForce NOW names its window e.g. \"Path of Exile 2 on GeForce NOW\", so Exile Bridge renames it "
+            "while the tray runs. GeForce NOW must run under XWayland."
         ))
+        form.addRow("Window title:", self.attach_mode)
+        form.addRow("Rename to:", self.attach_title)
+        self.hide_tool = QCheckBox("Hide the trade tool when not in use (recommended)")
+        self.hide_tool.setChecked(bool(self.cfg["trade_tool"].get("hide_when_idle")))
         form.addRow("<b>Trade tool window</b>", QLabel())
         form.addRow("Class:", self.tool_class)
+        form.addRow(self.hide_tool)
+        form.addRow(_note(
+            "The trade tool's overlay normally sits on top of the game all the time and takes focus, which "
+            "costs tearing / direct scanout and adds a little input latency. When hidden, it's parked on a "
+            "hidden workspace and comes back for a price check or the show-tool hotkey (Shift+Space), then "
+            "hides again when you go back to the game. Widgets set to \"always show\" won't be visible. "
+            "Needs the tray running."
+        ))
         return w
 
     def _doc_tab(self) -> QWidget:
@@ -442,8 +464,8 @@ class SettingsDialog(QDialog):
         for e in (self.copy_key, self.steam_key, self.overlay_key, self.pc_key):
             e.setPlaceholderText(KEY_HINT)
         self.paste_method = QComboBox()
+        self.paste_method.addItem("Use the trade tool's price-check hotkey (recommended)", "hotkey")
         self.paste_method.addItem("Click the trade tool's paste field (like the original tool)", "click")
-        self.paste_method.addItem("Use the trade tool's price-check hotkey (experimental)", "hotkey")
         self.paste_method.setCurrentIndex(max(0, self.paste_method.findData(p["method"])))
         self.click_tool = QComboBox()
         for name in ("auto", "wlrctl", "ydotool"):
@@ -458,12 +480,13 @@ class SettingsDialog(QDialog):
         field_row.addWidget(self.field_label, 1)
         field_row.addWidget(calibrate)
 
-        self.timing = {k: _spin(v) for k, v in t.items()}
+        # Only known delays: old configs may hold keys that are no longer used.
+        self.timing = {k: _spin(t.get(k, v)) for k, v in config.DEFAULTS["timing"].items()}
         labels = {
-            "key_delay_ms": "After every key", "after_copy_ms": "After copying the item",
+            "key_delay_ms": "After every key", "key_hold_ms": "Hold each key","after_copy_ms": "After copying the item",
             "overlay_open_ms": "Steam overlay opening", "doc_paste_ms": "Pasting into the doc",
             "overlay_close_ms": "Steam overlay closing", "tool_open_ms": "Trade tool overlay opening",
-            "hotkey_clipboard_ms": "Hotkey method: clipboard delay",
+            "hotkey_wait_ms": "Hotkey method: wait for the tool",
         }
         form = _form(w)
         form.addRow("<b>Keys in the game</b>", QLabel(KEY_HINT))
@@ -477,12 +500,52 @@ class SettingsDialog(QDialog):
         form.addRow("Method:", self.paste_method)
         form.addRow("Click tool:", self.click_tool)
         form.addRow("Paste field:", field_row)
-        timing_box = QGroupBox("Delays (raise them if steps get skipped on a laggy stream)")
+        form.addRow("Wait for the tool:", self.timing["hotkey_wait_ms"])
+        form.addRow(_note(
+            "Hotkey method: after pressing the trade tool's price-check hotkey, exile-bridge watches the clipboard "
+            "until the tool reacts (it clears the clipboard and waits about half a second for item text), then "
+            "hands it the item immediately. This is the longest it waits. It's a limit, not a fixed delay, so a "
+            "higher value never slows a price check down. The log shows each reaction time "
+            "(\"tool reacted after … ms\", typically 100–200 ms); keep this well above it. If it's too low, "
+            "price checks fail with \"the trade tool didn't react\"."
+        ))
+        explain = {
+            "key_delay_ms": "Pause after every key sent to the game, so the stream keeps up.",
+            "key_hold_ms": "How long each key is held down. The remote game polls the keyboard, so a "
+                           "too-short press can be missed (e.g. Ctrl+C arriving as plain C).",
+            "after_copy_ms": "Pause after the copy-item key, before opening the Steam overlay.",
+            "overlay_open_ms": "Time the Steam overlay needs to open and show the Google Doc.",
+            "doc_paste_ms": "Time for the paste into the doc to land before the overlay closes.",
+            "overlay_close_ms": "Time the Steam overlay needs to close.",
+            "tool_open_ms": "How long to wait for the trade tool to take focus after a price check "
+                            "(click method: for its overlay to open).",
+            "hotkey_wait_ms": "Hotkey method: the longest to wait for the trade tool to react to its "
+                              "price-check hotkey. When it reacts, it clears the clipboard and waits about "
+                              "half a second for the item, and exile-bridge puts the item there right "
+                              "away. The log shows each reaction time (\"tool reacted after … ms\"); keep "
+                              "this well above it. Too low and the price check fails with \"didn't react\".",
+        }
+        timing_box = QGroupBox("Delays (raise them if steps get skipped on a laggy stream; hover for details)")
         tform = _form(timing_box)
         for k, spin in self.timing.items():
-            tform.addRow(labels.get(k, k) + ":", spin)
+            if k == "hotkey_wait_ms":
+                continue  # shown in the Paste section
+            label = QLabel(labels.get(k, k) + ":")
+            if k in explain:
+                label.setToolTip(explain[k])
+                spin.setToolTip(explain[k])
+            tform.addRow(label, spin)
         form.addRow(timing_box)
-        return w
+        return self._scrollable(w)
+
+    @staticmethod
+    def _scrollable(w: QWidget) -> QWidget:
+        from PySide6.QtWidgets import QScrollArea
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.NoFrame)
+        area.setWidget(w)
+        return area
 
     def _hotkeys_tab(self) -> QWidget:
         w = QWidget()
@@ -504,7 +567,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(w)
         layout.addWidget(_note(
             "Keys use Hyprland's bind format, e.g. <code>F6</code> or <code>CTRL + D</code>. Actions: "
-            "<code>price-check</code> or <code>macro NAME</code>. In other apps the key works as usual. "
+            "<code>price-check</code>, <code>show-tool</code> (open/close the trade tool) or <code>macro NAME</code>. In other apps the key works as usual. "
             f"Saved to {paths.HYPR_BINDS_FILE}, which hyprland.lua loads through "
             "<code>require(\"exile-bridge\")</code>."
         ))
@@ -520,6 +583,7 @@ class SettingsDialog(QDialog):
         combo = QComboBox()
         combo.setEditable(True)
         combo.addItem("price-check")
+        combo.addItem("show-tool")
         for name in self.cfg["macros"]:
             combo.addItem(f"macro {name}")
         combo.setCurrentText(action)
@@ -593,7 +657,9 @@ class SettingsDialog(QDialog):
         picker = WindowPicker(self)
         if picker.exec() and (win := picker.selected()):
             self.game_class.setText(f"^{re.escape(win.get('class', ''))}$")
-            self.game_title.setText(f"^{re.escape(win.get('title', ''))}$")
+            # Loose title pattern: it must keep matching after the window is renamed.
+            title = re.sub(r"\s+on GeForce NOW$", "", win.get("title", ""))
+            self.game_title.setText(re.escape(title))
 
     def _test_doc(self) -> None:
         cfg = self.collect(validate=False)
@@ -694,7 +760,8 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def _hotkey_data(cfg: dict):
-        return (dict(cfg["hotkeys"]), cfg["game"].get("class"), cfg["trade_tool"].get("class"))
+        return (dict(cfg["hotkeys"]), cfg["game"].get("class"), cfg["trade_tool"].get("class"),
+                bool(cfg["trade_tool"].get("hide_when_idle")))
 
     def collect(self, validate: bool = True) -> dict:
         self._store_macro()
@@ -706,10 +773,12 @@ class SettingsDialog(QDialog):
             "stop_tool_on_quit": self.stop_on_quit.isChecked(),
         }
         cfg["game"] = {"class": self.game_class.text().strip(), "title": self.game_title.text().strip()}
+        cfg["attach"] = {"mode": self.attach_mode.currentData(), "title": self.attach_title.text().strip()}
         cfg["trade_tool"] = {
             "class": self.tool_class.text().strip(),
             "overlay_key": self.overlay_key.text().strip(),
             "price_check_key": self.pc_key.text().strip(),
+            "hide_when_idle": self.hide_tool.isChecked(),
         }
         cfg["gfn"] = {"copy_item_key": self.copy_key.text().strip(), "steam_overlay_key": self.steam_key.text().strip()}
         cfg["google_doc"] = {
@@ -746,7 +815,7 @@ class SettingsDialog(QDialog):
                 raise UserError(f"{label} isn't a valid regular expression: {e}") from e
         for key, action in cfg["hotkeys"].items():
             words = action.split()
-            if words == ["price-check"]:
+            if words in (["price-check"], ["show-tool"]):
                 continue
             if len(words) == 2 and words[0] == "macro" and words[1] in cfg["macros"]:
                 continue

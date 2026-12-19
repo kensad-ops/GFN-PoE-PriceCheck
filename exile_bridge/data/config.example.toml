@@ -23,11 +23,22 @@ stop_tool_on_quit = false
 class = "^(GeForceNOW|com\\.nvidia\\.geforcenow)$"
 title = "Path of Exile"          # also matches "Path of Exile 2"
 
+# APT / EE2 attach only to a window titled exactly like their "Window title"
+# setting ("Path of Exile" / "Path of Exile 2"), which can't be reached before
+# they attach. GFN calls its window e.g. "Path of Exile 2 on GeForce NOW", so
+# the tray renames it (X11 property, via xprop).
+[attach]
+mode = "rename"                  # "rename" | "off"
+title = ""                       # empty = automatic: EE2's title for PoE 2, APT's otherwise
+
 # Awakened PoE Trade (PoE 1) / Exiled Exchange 2 (PoE 2).
 [trade_tool]
 class = "(?i)^(awakened-poe-trade|exiled-exchange-2)$"
 overlay_key = "SHIFT, space"     # the tool's "Show overlay" hotkey
-price_check_key = "CTRL ALT, D"  # the tool's locked price-check hotkey (paste.method = "hotkey" only)
+price_check_key = "CTRL ALT, D"  # the tool's locked price-check hotkey (used by paste.method = "hotkey")
+# Park the tool's overlay on a hidden workspace when it isn't in use, so it doesn't sit on top of the
+# game (keeps direct scanout / tearing, no focus stealing). It comes back for a price check or show-tool.
+hide_when_idle = true
 
 # Keys inside the game, as GeForce NOW receives them.
 [gfn]
@@ -43,23 +54,24 @@ poll_interval = 0.4
 same_item_wait = 2.5             # if the doc still holds the previous item after this long, you checked the same item again
 
 [paste]
-# "click" : open the tool's overlay, click its "Price check (Ctrl + V)" field and paste, like the original tool.
-#           Needs wlrctl or ydotool, and calibrating the field position once.
-# "hotkey": press the tool's price-check hotkey and put the item on the clipboard while the tool waits for it.
-#           Needs nothing extra, but is experimental.
-method = "click"
+# "hotkey": press the trade tool's own locked price-check hotkey (trade_tool.price_check_key); when the
+#           tool clears the clipboard to wait for the item, exile-bridge puts the item there. No clicking.
+# "click" : open the tool's overlay, click its "Price check (Ctrl + V)" field and paste, like the original
+#           tool. Needs wlrctl or ydotool, and calibrating the field position once.
+method = "hotkey"
 click_tool = "auto"              # auto | wlrctl | ydotool
 field = []                       # [x, y] of the paste field; empty = use the calibrated position
 
 # Delays in milliseconds. Raise them if steps get skipped on a laggy stream.
 [timing]
 key_delay_ms = 60                # after every key sent to the game
+key_hold_ms = 25                 # how long a key is held down (so the remote game registers combinations)
 after_copy_ms = 150
 overlay_open_ms = 700            # wait for the Steam overlay to open
 doc_paste_ms = 250
 overlay_close_ms = 300
 tool_open_ms = 350               # wait for the trade tool overlay to open
-hotkey_clipboard_ms = 100
+hotkey_wait_ms = 450            # hotkey method: how long to wait for the tool to react
 
 # Trade tools. "managed" = AppImage downloaded from GitHub into
 # ~/.local/share/exile-bridge/tools/; "custom" = run `command` (e.g. an AUR package).
@@ -80,10 +92,12 @@ command = ""
 args = ["--ozone-platform=x11", "--no-updates"]
 
 # Hyprland hotkeys: key (Hyprland bind format) = action.
-# Actions: "price-check" or "macro NAME". In other apps the key works as usual.
+# Actions: "price-check", "show-tool" (open/close the trade tool overlay) or "macro NAME".
+# In other apps the key works as usual.
 # After editing by hand, run `exile-bridge apply-hotkeys`.
 [hotkeys]
 F6 = "price-check"
+"SHIFT + space" = "show-tool"
 F5 = "macro hideout"
 F8 = "macro kingsmarch"
 F4 = "macro invite"

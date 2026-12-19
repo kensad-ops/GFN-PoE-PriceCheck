@@ -34,6 +34,7 @@ def write_hypr_binds(cfg: dict) -> Path:
         "return {",
         f"\tgame_class = {_lua_str(cfg['game'].get('class') or '')},",
         f"\ttool_class = {_lua_str(cfg['trade_tool'].get('class') or '')},",
+        f"\thide_tool = {'true' if cfg['trade_tool'].get('hide_when_idle') else 'false'},",
         "\tbinds = {",
     ]
     for key, action in cfg["hotkeys"].items():

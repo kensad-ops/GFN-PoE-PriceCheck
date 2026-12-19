@@ -10,7 +10,9 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QMenu, QMessageBox, QPlainTextEdit,
                                QSystemTrayIcon, QVBoxLayout)
 
-from .. import APP, APP_NAME, __version__, bridge, config, desktop, paths, tools
+import os
+
+from .. import APP, APP_NAME, __version__, attach, bridge, config, desktop, paths, tools, visibility
 from ..config import UserError
 from ..logs import log
 from . import workers
@@ -70,6 +72,17 @@ class Tray:
         self.timer.start()
         self.update_tooltip()
 
+        # Rename the GFN window whenever its title isn't what the trade tool
+        # looks for (it can change when GFN switches games or reconnects).
+        self._attach_busy = False
+        self._attach_error = None
+        self.attach_timer = QTimer(interval=1000, timeout=self.sync_attach)
+        self.attach_timer.start()
+
+        # Hide the trade tool as soon as focus leaves it (trade_tool.hide_when_idle).
+        self.events = HyprEvents(self.on_hypr_event)
+        self.recheck_timer = QTimer(singleShot=True, timeout=self.check_visibility)
+
         if not paths.HYPR_BINDS_FILE.exists():
             try:
                 desktop.write_hypr_binds(self.cfg)
@@ -109,6 +122,44 @@ class Tray:
             if tools.is_running(t):
                 lines.append(f"{t.name}: running")
         self.tray.setToolTip("\n".join(lines))
+
+    def on_hypr_event(self, name: str, data: str) -> None:
+        if name == "activewindowv2" and visibility.enabled(self.cfg):
+            self.check_visibility(data)
+
+    def check_visibility(self, address: str | None = None) -> None:
+        if not visibility.enabled(self.cfg):
+            return
+        left = visibility.grace_left()
+        if left > 0:
+            # A price check just showed the tool; look again once it's done.
+            self.recheck_timer.start(int(left * 1000) + 100)
+            return
+        try:
+            visibility.on_focus_change(self.cfg, address)
+        except UserError as e:
+            log.warning("visibility: %s", e)
+
+    def sync_attach(self) -> None:
+        if self._attach_busy or (self.cfg["attach"]["mode"] != "rename" and not visibility.enabled(self.cfg)):
+            return
+        self._attach_busy = True
+
+        def done(_):
+            self._attach_busy = False
+            self._attach_error = None
+
+        def failed(msg: str):
+            self._attach_busy = False
+            if msg != self._attach_error:  # report each new problem once
+                self._attach_error = msg
+                self.message(f"Background window check failed: {msg}", error=True)
+
+        def job(cfg):
+            attach.sync(cfg)
+            visibility.idle_check(cfg)
+
+        workers.run(job, self.cfg, on_done=done, on_failed=failed)
 
     # ----- menu
 
@@ -323,6 +374,43 @@ class Tray:
         log.info("tray: quit")
         self.tray.hide()
         self.app.quit()
+
+
+class HyprEvents:
+    """Reads Hyprland's event socket (.socket2.sock) and calls back for each event."""
+
+    def __init__(self, callback):
+        self.callback = callback
+        self.buffer = b""
+        self.sock = QLocalSocket()
+        self.sock.readyRead.connect(self._read)
+        self.sock.disconnected.connect(self._reconnect_later)
+        self.sock.errorOccurred.connect(lambda _err: self._reconnect_later())
+        self.retry = QTimer(singleShot=True, interval=3000, timeout=self._connect)
+        self._connect()
+
+    def _connect(self) -> None:
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if not sig or not runtime:
+            log.warning("tray: not in a Hyprland session, can't follow window focus")
+            return
+        self.sock.abort()
+        self.sock.connectToServer(f"{runtime}/hypr/{sig}/.socket2.sock")
+
+    def _reconnect_later(self) -> None:
+        if not self.retry.isActive():
+            self.retry.start()
+
+    def _read(self) -> None:
+        self.buffer += bytes(self.sock.readAll())
+        *lines, self.buffer = self.buffer.split(b"\n")
+        for line in lines:
+            name, _, data = line.decode(errors="replace").partition(">>")
+            try:
+                self.callback(name, data)
+            except Exception:  # never let one event kill the tray
+                log.exception("tray: event handler failed")
 
 
 def _send_to_running(message: str) -> bool:

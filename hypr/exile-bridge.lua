@@ -30,7 +30,7 @@ end
 -- It must float, with no border, shadow, blur, dimming or animation, or it
 -- shows up as a dark box.
 if data.tool_class and data.tool_class ~= "" then
-	hl.window_rule({
+	local rule = {
 		name = "exile-bridge-trade-tool",
 		match = { initial_class = data.tool_class },
 		float = true,
@@ -39,7 +39,16 @@ if data.tool_class and data.tool_class ~= "" then
 		no_blur = true,
 		no_dim = true,
 		no_anim = true,
-	})
+	}
+	if data.hide_tool then
+		-- "Hide when idle": every time the overlay maps, park it on a hidden
+		-- workspace without focus, so the game stays alone in fullscreen
+		-- (direct scanout, tearing). exile-bridge brings it back for a price
+		-- check or show-tool, and the tray parks it again when focus leaves it.
+		rule.workspace = "special:exile-bridge silent"
+		rule.no_initial_focus = true
+	end
+	hl.window_rule(rule)
 end
 
 -- GeForce NOW: keep drawing the stream while the trade tool overlay has focus.

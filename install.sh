@@ -72,6 +72,7 @@ link "$repo/hypr/exile-bridge.lua" "$lua_dir/exile-bridge.lua"
 missing=()
 command -v wl-copy >/dev/null || missing+=("wl-clipboard")
 python3 -c 'import PySide6' 2>/dev/null || missing+=("pyside6 (for the tray and settings window)")
+python3 -c 'import Xlib' 2>/dev/null || missing+=("python-xlib (keeps keys going to the game while the trade tool is open)")
 command -v wlrctl >/dev/null || command -v ydotool >/dev/null ||
 	missing+=("wlrctl or ydotool (only for the click paste method)")
 

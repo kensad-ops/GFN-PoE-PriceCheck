@@ -27,10 +27,12 @@ DEFAULTS: dict = {
         "class": r"^(GeForceNOW|com\.nvidia\.geforcenow)$",
         "title": "Path of Exile",
     },
+    "attach": {"mode": "rename", "title": ""},
     "trade_tool": {
         "class": r"(?i)^(awakened-poe-trade|exiled-exchange-2)$",
         "overlay_key": "SHIFT, space",
         "price_check_key": "CTRL ALT, D",
+        "hide_when_idle": True,
     },
     "gfn": {"copy_item_key": "CTRL ALT, C", "steam_overlay_key": "F7"},
     "google_doc": {
@@ -40,15 +42,16 @@ DEFAULTS: dict = {
         "poll_interval": 0.4,
         "same_item_wait": 2.5,
     },
-    "paste": {"method": "click", "click_tool": "auto", "field": []},
+    "paste": {"method": "hotkey", "click_tool": "auto", "field": []},
     "timing": {
         "key_delay_ms": 60,
+        "key_hold_ms": 25,
         "after_copy_ms": 150,
         "overlay_open_ms": 700,
         "doc_paste_ms": 250,
         "overlay_close_ms": 300,
         "tool_open_ms": 350,
-        "hotkey_clipboard_ms": 100,
+        "hotkey_wait_ms": 450,
     },
     "tools": {
         "active": "apt",
@@ -58,6 +61,7 @@ DEFAULTS: dict = {
     },
     "hotkeys": {
         "F6": "price-check",
+        "SHIFT + space": "show-tool",
         "F5": "macro hideout",
         "F8": "macro kingsmarch",
         "F4": "macro invite",

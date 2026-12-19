@@ -7,7 +7,7 @@ import fcntl
 import sys
 import time
 
-from . import APP, __version__, bridge, config, desktop, hypr, logs, paths, tools
+from . import APP, __version__, attach, bridge, config, desktop, hypr, logs, paths, tools
 from .config import UserError
 from .logs import log
 
@@ -99,12 +99,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("tray", help="run the tray icon (the default)")
     sub.add_parser("settings", help="open the settings window")
     sub.add_parser("price-check", help="price-check the item under the cursor")
+    sub.add_parser("show-tool", help="open/close the trade tool's overlay (brings it back if hidden)")
     m = sub.add_parser("macro", help="run a chat macro, e.g. hideout")
     m.add_argument("name")
     sub.add_parser("windows", help="list windows: class, title, XWayland")
     c = sub.add_parser("calibrate", help="record the trade tool's paste field position")
     c.add_argument("--seconds", type=int, default=5)
     sub.add_parser("check", help="check the setup")
+    at = sub.add_parser("attach", help="rename the GeForce NOW window so the trade tool attaches to it")
+    at.add_argument("--watch", action="store_true", help="keep renaming it whenever its title changes")
     sub.add_parser("doc", help="print the Google Doc's text")
     ah = sub.add_parser("apply-hotkeys", help="regenerate the Hyprland binds file and reload Hyprland")
     ah.add_argument("--no-reload", action="store_true", help="only write the file")
@@ -151,6 +154,15 @@ def main(argv: list[str] | None = None) -> int:
             bad = sum(not ok for ok, _, _ in results)
             print("\nAll good." if not bad else f"\n{bad} problem(s).")
             return 1 if bad else 0
+        if cmd == "attach":
+            if cfg["attach"]["mode"] != "rename":
+                cfg["attach"]["mode"] = "rename"  # asked for explicitly
+            while True:
+                for msg in attach.sync(cfg):
+                    print(msg)
+                if not args.watch:
+                    return 0
+                time.sleep(1)
         if cmd == "calibrate":
             _calibrate(args.seconds)
             return 0
@@ -173,17 +185,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if cmd == "price-check":
             bridge.price_check(cfg)
+        elif cmd == "show-tool":
+            bridge.show_tool(cfg)
         else:
             bridge.run_macro(cfg, args.name)
         return 0
     except UserError as e:
         log.error("%s: %s", cmd, e)
-        if cmd in ("price-check", "macro"):
+        if cmd in ("price-check", "macro", "show-tool"):
             bridge.notify(cfg, str(e), "critical")
         print(f"error: {e}", file=sys.stderr)
         return 1
     except Exception:
         log.exception("%s failed", cmd)
-        if cmd in ("price-check", "macro"):
+        if cmd in ("price-check", "macro", "show-tool"):
             bridge.notify(cfg, f"{cmd} failed, see the log", "critical")
         raise
