@@ -1,0 +1,158 @@
+"""Loading and saving ~/.config/exile-bridge/config.toml."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shutil
+import tomllib
+
+from . import paths
+
+
+class UserError(Exception):
+    """An error message meant for the user, shown as-is."""
+
+
+DEFAULTS: dict = {
+    "general": {
+        "notify": True,
+        "check_updates_on_start": True,
+        "launch_tool_on_start": True,
+        "stop_tool_on_quit": False,
+    },
+    "game": {
+        "class": r"^(GeForceNOW|com\.nvidia\.geforcenow)$",
+        "title": "Path of Exile",
+    },
+    "trade_tool": {
+        "class": r"(?i)^(awakened-poe-trade|exiled-exchange-2)$",
+        "overlay_key": "SHIFT, space",
+        "price_check_key": "CTRL ALT, D",
+    },
+    "gfn": {"copy_item_key": "CTRL ALT, C", "steam_overlay_key": "F7"},
+    "google_doc": {
+        "url": "",
+        "fetch": "export",
+        "timeout": 8.0,
+        "poll_interval": 0.4,
+        "same_item_wait": 2.5,
+    },
+    "paste": {"method": "click", "click_tool": "auto", "field": []},
+    "timing": {
+        "key_delay_ms": 60,
+        "after_copy_ms": 150,
+        "overlay_open_ms": 700,
+        "doc_paste_ms": 250,
+        "overlay_close_ms": 300,
+        "tool_open_ms": 350,
+        "hotkey_clipboard_ms": 100,
+    },
+    "tools": {
+        "active": "apt",
+        "keep_versions": 2,
+        "apt": {"source": "managed", "command": "", "args": ["--ozone-platform=x11", "--no-updates"]},
+        "ee2": {"source": "managed", "command": "", "args": ["--ozone-platform=x11", "--no-updates"]},
+    },
+    "hotkeys": {
+        "F6": "price-check",
+        "F5": "macro hideout",
+        "F8": "macro kingsmarch",
+        "F4": "macro invite",
+        "F9": "macro thanks",
+    },
+    "macros": {
+        "hideout": ["key:Return", "text:/hideout", "key:Return"],
+        "kingsmarch": ["key:Return", "text:/kingsmarch", "key:Return"],
+        "invite": [
+            "key:CTRL, Return", "text:Hi, the item is ready to be picked up", "key:Return",
+            "key:CTRL, Return", "key:Home", "key:Delete", "text:/invite ", "key:Return",
+        ],
+        "thanks": ["key:CTRL, Return", "key:CTRL, A", "text:thanks and good luck", "key:Return"],
+    },
+}
+
+# Tables whose keys are user data: the user's table replaces the default one
+# instead of being merged into it, so deleted entries stay deleted.
+_REPLACE_TABLES = {("hotkeys",), ("macros",)}
+
+
+def _merge(base: dict, override: dict, path: tuple = ()) -> dict:
+    out = copy.deepcopy(base)
+    for key, value in override.items():
+        sub = path + (key,)
+        if isinstance(value, dict) and isinstance(out.get(key), dict) and sub not in _REPLACE_TABLES:
+            out[key] = _merge(out[key], value, sub)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def ensure_config() -> None:
+    """Create the config file from the commented example if there is none."""
+    if not paths.CONFIG_FILE.exists():
+        paths.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(paths.EXAMPLE_CONFIG, paths.CONFIG_FILE)
+
+
+def load() -> dict:
+    ensure_config()
+    with paths.CONFIG_FILE.open("rb") as f:
+        try:
+            user = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            raise UserError(f"{paths.CONFIG_FILE} is not valid TOML: {e}") from e
+    return _merge(DEFAULTS, user)
+
+
+def save(cfg: dict) -> None:
+    """Write the config atomically. Comments in the file are not kept."""
+    paths.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = paths.CONFIG_FILE.with_suffix(".toml.tmp")
+    tmp.write_text(
+        "# exile-bridge config, written by the settings window.\n"
+        f"# Every option is explained in {paths.EXAMPLE_CONFIG}\n\n" + dumps(cfg)
+    )
+    os.replace(tmp, paths.CONFIG_FILE)
+
+
+# --------------------------------------------------------------------------- minimal TOML writer
+
+_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _key(k: str) -> str:
+    return k if _BARE_KEY.match(k) else json.dumps(k, ensure_ascii=False)
+
+
+def _value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        items = [_value(x) for x in v]
+        one_line = "[" + ", ".join(items) + "]"
+        if len(one_line) <= 80:
+            return one_line
+        return "[\n" + "".join(f"  {i},\n" for i in items) + "]"
+    raise TypeError(f"can't write {type(v).__name__} to TOML")
+
+
+def dumps(data: dict, prefix: tuple = ()) -> str:
+    lines = []
+    scalars = {k: v for k, v in data.items() if not isinstance(v, dict)}
+    tables = {k: v for k, v in data.items() if isinstance(v, dict)}
+    if prefix and (scalars or not tables):
+        lines.append("[" + ".".join(_key(p) for p in prefix) + "]")
+    for k, v in scalars.items():
+        lines.append(f"{_key(k)} = {_value(v)}")
+    if scalars or (prefix and not tables):
+        lines.append("")
+    for k, v in tables.items():
+        lines.append(dumps(v, prefix + (k,)))
+    return "\n".join(lines)

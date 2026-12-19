@@ -1,0 +1,103 @@
+# exile-bridge config: ~/.config/exile-bridge/config.toml
+#
+# You can edit everything here in the tray's Settings window. Saving from the
+# window rewrites this file without these comments; this example keeps them.
+#
+# Key format: "MODS, KEY", or just "KEY" with no modifiers.
+#   MODS: SHIFT, CTRL, ALT, SUPER, space-separated.
+#   KEY: an xkb key name, e.g. C, F7, space, Return, slash.
+# Examples: "CTRL ALT, C"   "F7"   "SHIFT, space"
+
+[general]
+notify = true                    # desktop notifications for errors
+check_updates_on_start = true    # check GitHub for trade tool updates when the tray starts
+launch_tool_on_start = true      # launch tools.active when the tray starts
+stop_tool_on_quit = false
+
+# The GeForce NOW window that streams the game.
+# Regexes matched against the window's class and title from Hyprland: Wayland
+# apps can't see other windows, but Hyprland can.
+# `exile-bridge windows` (or Settings > Windows > Pick) shows the real values.
+# Set at least one. If you set both, both must match.
+[game]
+class = "^(GeForceNOW|com\\.nvidia\\.geforcenow)$"
+title = "Path of Exile"          # also matches "Path of Exile 2"
+
+# Awakened PoE Trade (PoE 1) / Exiled Exchange 2 (PoE 2).
+[trade_tool]
+class = "(?i)^(awakened-poe-trade|exiled-exchange-2)$"
+overlay_key = "SHIFT, space"     # the tool's "Show overlay" hotkey
+price_check_key = "CTRL ALT, D"  # the tool's locked price-check hotkey (paste.method = "hotkey" only)
+
+# Keys inside the game, as GeForce NOW receives them.
+[gfn]
+copy_item_key = "CTRL ALT, C"    # copy the item with advanced mod info
+steam_overlay_key = "F7"         # set the same key in Steam (inside GFN) > Settings > In Game
+
+[google_doc]
+# Shared as "Anyone with the link: Editor". Keep the link private.
+url = ""
+fetch = "export"                 # "export" = plain-text export; "edit" = parse the editor page like the original tool
+timeout = 8.0                    # seconds to wait for the item to show up in the doc
+poll_interval = 0.4
+same_item_wait = 2.5             # if the doc still holds the previous item after this long, you checked the same item again
+
+[paste]
+# "click" : open the tool's overlay, click its "Price check (Ctrl + V)" field and paste, like the original tool.
+#           Needs wlrctl or ydotool, and calibrating the field position once.
+# "hotkey": press the tool's price-check hotkey and put the item on the clipboard while the tool waits for it.
+#           Needs nothing extra, but is experimental.
+method = "click"
+click_tool = "auto"              # auto | wlrctl | ydotool
+field = []                       # [x, y] of the paste field; empty = use the calibrated position
+
+# Delays in milliseconds. Raise them if steps get skipped on a laggy stream.
+[timing]
+key_delay_ms = 60                # after every key sent to the game
+after_copy_ms = 150
+overlay_open_ms = 700            # wait for the Steam overlay to open
+doc_paste_ms = 250
+overlay_close_ms = 300
+tool_open_ms = 350               # wait for the trade tool overlay to open
+hotkey_clipboard_ms = 100
+
+# Trade tools. "managed" = AppImage downloaded from GitHub into
+# ~/.local/share/exile-bridge/tools/; "custom" = run `command` (e.g. an AUR package).
+# --no-updates turns off the tool's own updater (exile-bridge updates it);
+# --ozone-platform=x11 makes its overlay work under Hyprland.
+[tools]
+active = "apt"                   # the tool the tray launches: apt | ee2 | none
+keep_versions = 2                # installed versions to keep per tool
+
+[tools.apt]
+source = "managed"
+command = ""
+args = ["--ozone-platform=x11", "--no-updates"]
+
+[tools.ee2]
+source = "managed"
+command = ""
+args = ["--ozone-platform=x11", "--no-updates"]
+
+# Hyprland hotkeys: key (Hyprland bind format) = action.
+# Actions: "price-check" or "macro NAME". In other apps the key works as usual.
+# After editing by hand, run `exile-bridge apply-hotkeys`.
+[hotkeys]
+F6 = "price-check"
+F5 = "macro hideout"
+F8 = "macro kingsmarch"
+F4 = "macro invite"
+F9 = "macro thanks"
+
+# Chat macros. Steps: "key:MODS, KEY", "text:what to type", "sleep:MS".
+# Text is typed with a US keyboard layout (ASCII only), which is what the GFN machine expects.
+[macros]
+hideout = ["key:Return", "text:/hideout", "key:Return"]
+kingsmarch = ["key:Return", "text:/kingsmarch", "key:Return"]
+# Reply to the last whisper, then turn "@name " into "/invite name" and send it.
+invite = [
+  "key:CTRL, Return", "text:Hi, the item is ready to be picked up", "key:Return",
+  "key:CTRL, Return", "key:Home", "key:Delete", "text:/invite ", "key:Return",
+]
+# Open chat on the last whisper, select it all, and replace it with a message in local chat.
+thanks = ["key:CTRL, Return", "key:CTRL, A", "text:thanks and good luck", "key:Return"]
