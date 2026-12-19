@@ -632,7 +632,13 @@ class WindowsPlatform(Platform):
             except UserError:
                 pass
         if not self._listener:
-            report(False, "hotkeys registered", "Hotkeys only work while the tray runs: start exile-bridge.exe.")
+            from .. import paths
+            probe = self.lock(paths.STATE_DIR / "tray.lock")
+            if probe is None:  # held by the running tray, which has the hotkeys
+                report(True, "hotkeys: handled by the running tray (its Check setup lists them)")
+            else:
+                probe.close()
+                report(False, "hotkeys registered", "Hotkeys only work while the tray runs: start exile-bridge.exe.")
         elif self._listener.failed:
             report(False, "hotkeys registered", "Couldn't register: " + ", ".join(self._listener.failed))
         else:

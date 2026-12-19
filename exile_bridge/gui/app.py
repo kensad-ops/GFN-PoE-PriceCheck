@@ -95,6 +95,8 @@ class Tray:
         self.platform.notifier = lambda text, urgency: self.signals.message.emit(text, urgency == "critical")
         self._action_lock = threading.Lock()
         if not self.platform.hotkeys_external:
+            # Held while the tray runs, so `exile-bridge check` in a terminal can tell.
+            self._tray_lock = self.platform.lock(paths.STATE_DIR / "tray.lock")
             failed = self.platform.start_hotkeys(self.cfg, self.on_hotkey)
             if failed:
                 QTimer.singleShot(1500, lambda: self.message(

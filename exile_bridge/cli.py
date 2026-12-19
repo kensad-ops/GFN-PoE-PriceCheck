@@ -20,9 +20,10 @@ def _print_windows() -> None:
     plat = backends.current()
     active = plat.active_window()
     header = plat.window_note_header()
-    note_w = len(header) + 1 if header else 0
+    wins = plat.windows()
+    note_w = max([len(header)] + [len(plat.window_note(w)) for w in wins]) + 1 if header else 0
     print(f"{'':2}{header:{note_w}}{'CLASS':32}TITLE")
-    for w in plat.windows():
+    for w in wins:
         mark = "* " if active and w.id == active.id else "  "
         print(f"{mark}{plat.window_note(w):{note_w}}{w.cls[:31]:32}{w.title}")
     print("\n* = focused." + (" APT/EE2 can only see windows with XWAYLAND = yes." if header == "XWAYLAND" else ""))
