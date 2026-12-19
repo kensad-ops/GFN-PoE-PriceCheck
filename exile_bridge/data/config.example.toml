@@ -105,6 +105,14 @@ F9 = "macro thanks"
 
 # Chat macros. Steps: "key:MODS, KEY", "text:what to type", "sleep:MS".
 # Text is typed with a US keyboard layout (ASCII only), which is what the GFN machine expects.
+# How macros enter text:
+# "paste": put it on the clipboard and press Ctrl+V in the game, like the trade tools' chat commands.
+#          GeForce NOW copies your clipboard to the game (one way); any character works.
+# "type" : press each key, with a US keyboard layout (ASCII only).
+[chat]
+text = "paste"
+paste_sync_ms = 150              # paste: wait for GeForce NOW to copy the clipboard before Ctrl+V
+
 [macros]
 hideout = ["key:Return", "text:/hideout", "key:Return"]
 kingsmarch = ["key:Return", "text:/kingsmarch", "key:Return"]

@@ -344,13 +344,25 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(self._macros_tab(), "Macros")
         self.tabs.addTab(self._tools_tab(), "Trade tools")
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.save)
-        buttons.rejected.connect(self.reject)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Apply | QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Ok).setToolTip("Save the changes and close")
+        self.apply_button = buttons.button(QDialogButtonBox.Apply)
+        self.apply_button.setToolTip("Save the changes and keep this window open")
+        buttons.button(QDialogButtonBox.Close).setToolTip("Close; asks first if there are unsaved changes")
+        buttons.accepted.connect(self.save)  # Ok
+        self.apply_button.clicked.connect(self.apply)
+        buttons.rejected.connect(self.reject)  # Close, Esc, the window's close button
         layout = QVBoxLayout(self)
         layout.addWidget(self.tabs)
         layout.addWidget(_note(f"Config file: {paths.CONFIG_FILE}"))
         layout.addWidget(buttons)
+
+        # Unsaved changes: compare what the widgets say with what was last saved.
+        self._title = self.windowTitle()
+        self._baseline = self._snapshot()
+        self._dirty_timer = QTimer(self, interval=400, timeout=self._update_dirty)
+        self._dirty_timer.start()
+        self._update_dirty()
 
     # ----- tabs
 
@@ -613,11 +625,29 @@ class SettingsDialog(QDialog):
         body = QHBoxLayout()
         body.addLayout(left, 1)
         body.addWidget(self.macro_edit, 2)
+        self.chat_text = QComboBox()
+        self.chat_text.addItem("Paste it from the clipboard (fast, any character)", "paste")
+        self.chat_text.addItem("Type each key (US layout, ASCII only)", "type")
+        self.chat_text.setCurrentIndex(max(0, self.chat_text.findData(self.cfg["chat"]["text"])))
+        self.paste_sync = _spin(self.cfg["chat"]["paste_sync_ms"])
+        self.paste_sync.setEnabled(self.chat_text.currentData() == "paste")
+        self.chat_text.currentIndexChanged.connect(
+            lambda: self.paste_sync.setEnabled(self.chat_text.currentData() == "paste"))
+        top = QFormLayout()
+        top.addRow("Enter text by:", self.chat_text)
+        top.addRow("Clipboard sync wait:", self.paste_sync)
         layout = QVBoxLayout(w)
+        layout.addLayout(top)
         layout.addWidget(_note(
-            "Steps: <code>key:MODS, KEY</code> presses a key, <code>text:…</code> types text, "
-            "<code>sleep:MS</code> waits. Text is typed with a US keyboard layout (ASCII only), which is "
-            "what the GeForce NOW machine expects. Bind a macro under Hotkeys as <code>macro NAME</code>."
+            "<b>Paste</b> works like the trade tools' own chat commands: the text goes on your clipboard, then "
+            "Ctrl+V is pressed in the game. GeForce NOW copies your clipboard to the game (one way only), which "
+            "takes a moment: the sync wait is how long to wait before Ctrl+V. If the game pastes old or empty "
+            "text, raise it. Your clipboard keeps the macro's text afterwards. <b>Type</b> presses each key "
+            "instead, with the delays from the Price check tab."
+        ))
+        layout.addWidget(_note(
+            "Steps: <code>key:MODS, KEY</code> presses a key, <code>text:…</code> enters text, "
+            "<code>sleep:MS</code> waits. Bind a macro under Hotkeys as <code>macro NAME</code>."
         ))
         layout.addLayout(body)
         if self.macro_list.count():
@@ -802,6 +832,7 @@ class SettingsDialog(QDialog):
                 hotkeys[key] = action
         cfg["hotkeys"] = hotkeys
         cfg["macros"] = self.macros
+        cfg["chat"] = {"text": self.chat_text.currentData(), "paste_sync_ms": self.paste_sync.value()}
         if validate:
             self._validate(cfg)
         return cfg
@@ -823,16 +854,49 @@ class SettingsDialog(QDialog):
         for name, steps in cfg["macros"].items():
             for s in steps:
                 try:
-                    bridge.parse_macro_step(s)
+                    bridge.parse_macro_step(s, cfg["chat"]["text"] == "paste")
                 except UserError as e:
                     raise UserError(f"Macro {name}: {e}") from e
 
+    def _snapshot(self):
+        try:
+            return self.collect(validate=False), self.autostart.isChecked()
+        except Exception:  # half-typed input: count it as a change
+            return None
+
+    def is_dirty(self) -> bool:
+        snap = self._snapshot()
+        return snap is None or snap != self._baseline
+
+    def _update_dirty(self) -> None:
+        dirty = self.is_dirty()
+        self.apply_button.setEnabled(dirty)
+        self.setWindowTitle(self._title + (" (unsaved changes)" if dirty else ""))
+
     def save(self) -> None:
+        """Ok: save, then close."""
+        if self.apply():
+            self.accept()
+
+    def reject(self) -> None:
+        """Close (also Esc and the window's close button): ask about unsaved changes."""
+        if self.is_dirty():
+            answer = QMessageBox.question(
+                self, "Unsaved changes", "Save the changes before closing?",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+            if answer == QMessageBox.Cancel:
+                return
+            if answer == QMessageBox.Save and not self.apply():
+                return  # invalid input: stay open so it can be fixed
+        super().reject()
+
+    def apply(self) -> bool:
+        """Apply: save and keep the window open. False if the input is invalid."""
         try:
             cfg = self.collect()
         except UserError as e:
             QMessageBox.warning(self, "Settings", str(e))
-            return
+            return False
         config.save(cfg)
         desktop.set_autostart(self.autostart.isChecked())
         if self._hotkey_data(cfg) != self._orig_hotkey_data or not paths.HYPR_BINDS_FILE.exists():
@@ -840,8 +904,12 @@ class SettingsDialog(QDialog):
                 desktop.apply_hotkeys(cfg, reload=self.reload_hypr.isChecked())
             except UserError as e:
                 QMessageBox.warning(self, "Hotkeys", f"Saved, but Hyprland couldn't reload: {e}")
+        self.cfg = cfg
+        self._orig_hotkey_data = self._hotkey_data(cfg)
+        self._baseline = self._snapshot()
+        self._update_dirty()
         self.saved.emit()
-        self.accept()
+        return True
 
     def done(self, result: int) -> None:  # noqa: D401 - Qt override
         for panel in self.tool_panels.values():

@@ -265,13 +265,17 @@ from the window drops the comments; the fully commented reference is
 | `[timing]` | delays; each one is explained in the settings window (hover over it) |
 | `[tools]` | which tool to launch, versions to keep, per tool: managed AppImage or custom command, arguments |
 | `[hotkeys]` | key (Hyprland bind format) → `price-check`, `show-tool` or `macro NAME` |
+| `[chat]` | how macros enter text: `paste` (default) or `type`, and the clipboard sync wait |
 | `[macros]` | chat macros made of `key:MODS, KEY`, `text:…` and `sleep:MS` steps |
 
 The setting most worth knowing is **"Wait for the tool"** (`timing.hotkey_wait_ms`, 450 ms). It's the
 longest Exile Bridge waits for the trade tool to react to its hotkey. It's a limit, not a fixed delay,
 so raising it never slows anything down. The log shows each reaction time.
 
-Macros type with a **US keyboard layout** (ASCII only), because the GFN machine reads physical keys.
+Macros **paste** their text by default, like the trade tools' own chat commands: the text goes on your
+clipboard and Ctrl+V is pressed in the game. GeForce NOW copies your clipboard to the game (one way
+only), so any character works. If the game pastes old text, raise "Clipboard sync wait" in Settings >
+Macros. The alternative, typing each key, uses a US keyboard layout (ASCII only).
 
 ### Files (XDG Base Directory layout)
 
@@ -339,7 +343,8 @@ check, including the trade tool's reaction time.
 | The trade tool never appears over the game | The GFN window isn't renamed (is the tray running?), or GFN / the tool isn't under XWayland. Run `exile-bridge windows`. |
 | The trade tool stays on top of the game | The tray isn't running, or "Hide the trade tool when not in use" is off. |
 | Steps get skipped | The stream is slow: raise the delays in Settings > Price check, starting with "Steam overlay opening". |
-| Macro text comes out wrong | Macros type with a US layout, ASCII only. |
+| A macro pastes old or empty text | GeForce NOW hadn't copied the clipboard yet: raise "Clipboard sync wait" (Settings > Macros). |
+| Macro text comes out wrong when typing | Typing uses a US layout, ASCII only. Pasting has no such limit. |
 
 ## Uninstall
 

@@ -94,6 +94,17 @@ class Keyboard:
         for spec in text_to_keys(text):
             self.press(spec)
 
+    def paste_text(self, text: str, sync_ms: float) -> None:
+        """Enter text by pasting it, like APT/EE2's chat commands do.
+
+        GeForce NOW sends the local clipboard to the remote PC when it changes,
+        so after setting it, wait `sync_ms` for that to happen, then Ctrl+V.
+        """
+        set_clipboard(text)
+        ensure_clipboard(text)
+        sleep_ms(sync_ms)
+        self.press("CTRL, V")
+
 
 def text_to_keys(text: str) -> list[str]:
     keys = []
@@ -407,11 +418,14 @@ def show_tool(cfg: dict) -> None:
     visibility.touch()
 
 
-def parse_macro_step(step: str) -> tuple[str, str]:
+def parse_macro_step(step: str, paste: bool = False) -> tuple[str, str]:
+    """Split and validate a macro step. `paste`: text is pasted, so any character works."""
     kind, sep, arg = step.partition(":")
     if not sep or kind not in ("key", "text", "sleep"):
         raise UserError(f'Bad macro step {step!r}: use "key:MODS, KEY", "text:..." or "sleep:MS".')
-    if kind == "text":
+    if kind == "key":
+        hypr.parse_key(arg)
+    elif kind == "text" and not paste:
         text_to_keys(arg)
     elif kind == "sleep":
         try:
@@ -425,12 +439,15 @@ def run_macro(cfg: dict, name: str) -> None:
     macros = cfg["macros"]
     if name not in macros:
         raise UserError(f"No macro named {name!r} (known: {', '.join(sorted(macros)) or 'none'}).")
-    steps = [parse_macro_step(s) for s in macros[name]]
+    paste = cfg["chat"]["text"] == "paste"
+    steps = [parse_macro_step(s, paste) for s in macros[name]]
     kb = Keyboard(cfg, require_game(cfg))
-    log.info("macro %s: %d steps", name, len(steps))
+    log.info("macro %s: %d steps (text is %s)", name, len(steps), "pasted" if paste else "typed")
     for kind, arg in steps:
         if kind == "key":
             kb.press(arg)
+        elif kind == "text" and paste:
+            kb.paste_text(arg, cfg["chat"]["paste_sync_ms"])
         elif kind == "text":
             kb.type_text(arg)
         else:
@@ -542,7 +559,7 @@ def check(cfg: dict) -> list[tuple[bool, str, str]]:
     for name, steps in cfg["macros"].items():
         try:
             for s in steps:
-                parse_macro_step(s)
+                parse_macro_step(s, cfg["chat"]["text"] == "paste")
         except UserError as e:
             report(False, f"macro {name}: {e}")
     return out

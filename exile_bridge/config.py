@@ -67,6 +67,10 @@ DEFAULTS: dict = {
         "F4": "macro invite",
         "F9": "macro thanks",
     },
+    # How macros enter text. "paste": put it on the clipboard and press Ctrl+V
+    # in the game, like APT/EE2's chat commands (GeForce NOW passes your
+    # clipboard to the game, one way). "type": press each key.
+    "chat": {"text": "paste", "paste_sync_ms": 150},
     "macros": {
         "hideout": ["key:Return", "text:/hideout", "key:Return"],
         "kingsmarch": ["key:Return", "text:/kingsmarch", "key:Return"],
