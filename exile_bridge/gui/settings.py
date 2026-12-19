@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QRadioButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from .. import attach, bridge, config, desktop, hypr, paths, tools
+from .. import attach, backends, bridge, config, desktop, paths, tools
 from ..config import UserError
 from . import workers
 
@@ -57,14 +57,20 @@ def _dspin(value: float, maximum: float = 60.0, suffix: str = " s") -> QDoubleSp
 # --------------------------------------------------------------------------- window picker
 
 class WindowPicker(QDialog):
-    """Lists Hyprland's windows so the user can pick the game window."""
+    """Lists the open windows so the user can pick the game window."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Pick the GeForce NOW window")
         self.resize(760, 360)
+        self.platform = backends.current()
+        note = self.platform.window_note_header()
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["XWayland", "Class", "Title"])
+        self.table.setHorizontalHeaderLabels([note.capitalize() if note else "", "Class", "Title"])
+        if note == "XWAYLAND":
+            self.table.horizontalHeaderItem(0).setText("XWayland")
+        if not note:
+            self.table.setColumnHidden(0, True)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -80,24 +86,25 @@ class WindowPicker(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(buttons)
         layout = QVBoxLayout(self)
-        layout.addWidget(_note("Start the game in GeForce NOW first. APT/EE2 can only see windows with XWayland = yes."))
+        layout.addWidget(_note("Start the game in GeForce NOW first."
+                               + (" APT/EE2 can only see windows with XWayland = yes." if note == "XWAYLAND" else "")))
         layout.addWidget(self.table)
         layout.addLayout(bottom)
-        self.windows: list[dict] = []
+        self.windows: list[backends.Window] = []
         self.load()
 
     def load(self) -> None:
         try:
-            self.windows = hypr.clients()
+            self.windows = self.platform.windows()
         except UserError as e:
-            QMessageBox.warning(self, "Hyprland", str(e))
+            QMessageBox.warning(self, "Windows", str(e))
             self.windows = []
         self.table.setRowCount(len(self.windows))
         for row, w in enumerate(self.windows):
-            for col, text in enumerate(("yes" if w.get("xwayland") else "no", w.get("class", ""), w.get("title", ""))):
+            for col, text in enumerate((self.platform.window_note(w), w.cls, w.title)):
                 self.table.setItem(row, col, QTableWidgetItem(text))
 
-    def selected(self) -> dict | None:
+    def selected(self) -> backends.Window | None:
         rows = self.table.selectionModel().selectedRows()
         return self.windows[rows[0].row()] if rows else None
 
@@ -270,7 +277,7 @@ class ToolPanel(QGroupBox):
 
         def job(progress, cancelled):
             rel = tools.latest_release(self.tool)
-            if not tools.update_available(self.tool, rel) and tools.appimage_path(self.tool, rel.version):
+            if not tools.update_available(self.tool, rel) and tools.executable_path(self.tool, rel.version):
                 return rel.version, []
             tools.install(self.tool, rel, progress, cancelled)
             return rel.version, tools.prune(self.tool, keep)
@@ -382,10 +389,12 @@ class SettingsDialog(QDialog):
         form = _form(w)
         for cb in (self.notify, self.check_updates, self.launch_on_start, self.stop_on_quit, self.autostart):
             form.addRow(cb)
-        form.addRow(_note(
-            f"Login start uses an XDG autostart entry ({paths.AUTOSTART_FILE}). Under uwsm it runs automatically. "
-            "Without uwsm, add  hl.exec_cmd(\"exile-bridge tray\")  to your Hyprland autostart instead."
-        ))
+        if backends.current().name == "hyprland":
+            form.addRow(_note(
+                "Login start uses an XDG autostart entry ({}). Under uwsm it runs automatically. "
+                "Without uwsm, add  hl.exec_cmd(\"exile-bridge tray\")  to your Hyprland autostart instead.".format(
+                    dict(backends.current().extra_paths()).get("autostart", ""))
+            ))
         return w
 
     def _windows_tab(self) -> QWidget:
@@ -570,18 +579,21 @@ class SettingsDialog(QDialog):
         remove = QPushButton("Remove")
         add.clicked.connect(lambda: self._add_hotkey_row("", "price-check"))
         remove.clicked.connect(lambda: self.hotkeys.removeRow(self.hotkeys.currentRow()))
-        self.reload_hypr = QCheckBox("Reload Hyprland after saving when hotkeys change")
-        self.reload_hypr.setChecked(True)
+        plat = backends.current()
+        self.reload_hypr = QCheckBox(plat.hotkeys_reload_label or "")
+        self.reload_hypr.setChecked(plat.hotkeys_reload_label is not None)
+        self.reload_hypr.setVisible(plat.hotkeys_reload_label is not None)
         row = QHBoxLayout()
         row.addWidget(add)
         row.addWidget(remove)
         row.addStretch(1)
         layout = QVBoxLayout(w)
         layout.addWidget(_note(
-            "Keys use Hyprland's bind format, e.g. <code>F6</code> or <code>CTRL + D</code>. Actions: "
-            "<code>price-check</code>, <code>show-tool</code> (open/close the trade tool) or <code>macro NAME</code>. In other apps the key works as usual. "
-            f"Saved to {paths.HYPR_BINDS_FILE}, which hyprland.lua loads through "
-            "<code>require(\"exile-bridge\")</code>."
+            "Keys are written like <code>F6</code> or <code>CTRL + D</code>. Actions: "
+            "<code>price-check</code>, <code>show-tool</code> (open/close the trade tool) or <code>macro NAME</code>. "
+            "In other apps the key works as usual."
+            + (" Saved to {}, which hyprland.lua loads through <code>require(\"exile-bridge\")</code>.".format(
+                dict(plat.extra_paths()).get("hyprland binds", "")) if plat.name == "hyprland" else "")
         ))
         layout.addWidget(self.hotkeys)
         layout.addLayout(row)
@@ -686,9 +698,9 @@ class SettingsDialog(QDialog):
     def _pick_window(self) -> None:
         picker = WindowPicker(self)
         if picker.exec() and (win := picker.selected()):
-            self.game_class.setText(f"^{re.escape(win.get('class', ''))}$")
+            self.game_class.setText(f"^{re.escape(win.cls)}$")
             # Loose title pattern: it must keep matching after the window is renamed.
-            title = re.sub(r"\s+on GeForce NOW$", "", win.get("title", ""))
+            title = re.sub(r"\s+on GeForce NOW$", "", win.title)
             self.game_title.setText(re.escape(title))
 
     def _test_doc(self) -> None:
@@ -730,7 +742,7 @@ class SettingsDialog(QDialog):
                 QTimer.singleShot(1000, tick)
                 return
             try:
-                x, y = hypr.cursor_pos()
+                x, y = backends.current().cursor_pos()
                 bridge.save_paste_field(x, y)
                 self.field = []
             except UserError as e:
@@ -899,11 +911,13 @@ class SettingsDialog(QDialog):
             return False
         config.save(cfg)
         desktop.set_autostart(self.autostart.isChecked())
-        if self._hotkey_data(cfg) != self._orig_hotkey_data or not paths.HYPR_BINDS_FILE.exists():
+        if self._hotkey_data(cfg) == self._orig_hotkey_data:
+            backends.current().ensure_hotkeys(cfg)
+        else:
             try:
                 desktop.apply_hotkeys(cfg, reload=self.reload_hypr.isChecked())
             except UserError as e:
-                QMessageBox.warning(self, "Hotkeys", f"Saved, but Hyprland couldn't reload: {e}")
+                QMessageBox.warning(self, "Hotkeys", f"Saved, but the hotkeys couldn't be applied: {e}")
         self.cfg = cfg
         self._orig_hotkey_data = self._hotkey_data(cfg)
         self._baseline = self._snapshot()

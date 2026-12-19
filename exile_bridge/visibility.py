@@ -1,24 +1,24 @@
 """Keep the trade tool's overlay out of the way until it's needed.
 
 APT / EE2's overlay library shows a full-screen, transparent, always-on-top
-window whenever the game has focus. On Hyprland that window also takes
-keyboard focus, and any surface on top of the fullscreen game stops direct
-scanout (no tearing, a bit more input latency).
+window whenever the game has focus. That window also takes keyboard focus,
+and on Linux any surface on top of the fullscreen game stops direct scanout
+(no tearing, a bit more input latency).
 
-With trade_tool.hide_when_idle, a window rule (hypr/exile-bridge.lua) puts
-the tool's window on a hidden special workspace whenever it maps, without
-focus. Exile Bridge moves it back over the game for a price check or
-`show-tool`, and the tray moves it away again as soon as focus leaves it.
+With trade_tool.hide_when_idle the platform backend keeps the tool's window
+hidden (on Hyprland: a window rule parks it on a special workspace).
+Exile Bridge brings it back over the game for a price check or `show-tool`,
+and the tray hides it again as soon as focus leaves it.
 """
 
 from __future__ import annotations
 
 import time
 
-from . import hypr, paths
+from . import backends, paths
+from .backends import Window, window_matches
 from .logs import log
 
-SPECIAL = "special:exile-bridge"
 GRACE_S = 2.0  # don't hide right after showing: the price check is still running
 _SHOWN_FILE = paths.STATE_DIR / "tool_shown_at"
 
@@ -27,16 +27,16 @@ def enabled(cfg: dict) -> bool:
     return bool(cfg["trade_tool"].get("hide_when_idle"))
 
 
-def tool_window(cfg: dict, wins: list[dict] | None = None) -> dict | None:
+def tool_window(cfg: dict, wins: list[Window] | None = None) -> Window | None:
     pattern = {"class": cfg["trade_tool"]["class"]}
-    for w in wins if wins is not None else hypr.clients():
-        if hypr.window_matches(w, pattern):
+    for w in wins if wins is not None else backends.current().windows():
+        if window_matches(w, pattern):
             return w
     return None
 
 
-def is_hidden(win: dict) -> bool:
-    return (win.get("workspace") or {}).get("name", "") == SPECIAL
+def is_hidden(win: Window) -> bool:
+    return backends.current().is_hidden(win)
 
 
 def touch() -> None:
@@ -57,64 +57,58 @@ def in_grace() -> bool:
     return grace_left() > 0
 
 
-def show(cfg: dict, game: dict) -> dict | None:
+def show(cfg: dict, game: Window) -> Window | None:
     """Bring the tool's window back over the game window. Returns the tool window."""
     tool = tool_window(cfg)
     if tool is None:
         log.warning("visibility: no trade tool window to show")
         return None
     touch()
-    target = hypr.target_of(tool)
-    if is_hidden(tool) or tool["workspace"].get("id") != game["workspace"].get("id"):
-        ws = game["workspace"].get("name") or str(game["workspace"].get("id"))
-        hypr.dispatch(f"hl.dsp.window.move({{workspace={hypr.lua_str(ws)}, window={hypr.lua_str(target)}, follow=false}})")
-    (x, y), (w, h) = game["at"], game["size"]
-    if list(tool.get("at", [])) != [x, y]:
-        hypr.dispatch(f"hl.dsp.window.move({{x={int(x)}, y={int(y)}, window={hypr.lua_str(target)}}})")
-    if list(tool.get("size", [])) != [w, h]:
-        hypr.dispatch(f"hl.dsp.window.resize({{x={int(w)}, y={int(h)}, window={hypr.lua_str(target)}}})")
+    backends.current().show_window_over(tool, game)
     log.info("visibility: tool shown over the game")
     return tool
 
 
-def hide(cfg: dict, tool: dict | None = None) -> bool:
-    """Send the tool's window to the hidden workspace. True if it moved."""
+def hide(cfg: dict, tool: Window | None = None) -> bool:
+    """Hide the tool's window. True if it was visible."""
     tool = tool or tool_window(cfg)
     if tool is None or is_hidden(tool):
         return False
-    hypr.dispatch(f"hl.dsp.window.move({{workspace={hypr.lua_str(SPECIAL)}, "
-                  f"window={hypr.lua_str(hypr.target_of(tool))}, follow=false}})")
+    backends.current().hide_window(tool)
     log.info("visibility: tool hidden")
     return True
+
+
+def _in_use(tool: Window, active_id: str | None) -> bool:
+    """The tool counts as in use while it has focus, by the window manager's
+    account or behind its back (the tool takes X11 focus itself on Linux)."""
+    return active_id == tool.id or backends.current().holds_keyboard_focus(tool)
 
 
 def idle_check(cfg: dict) -> None:
     """Hide the tool if it's shown but nobody is using it.
 
-    The tool takes X11 focus behind Hyprland's back, so closing its price
-    check doesn't always produce a Hyprland focus event. The tray calls this
-    every second: the tool counts as in use while it holds Hyprland's or
-    X11's keyboard focus.
+    Closing the tool's price check doesn't always produce a focus event, so
+    the tray calls this every second.
     """
     if not enabled(cfg) or in_grace():
         return
-    wins = hypr.clients()
-    tool = tool_window(cfg, wins)
+    plat = backends.current()
+    tool = tool_window(cfg, plat.windows())
     if tool is None or is_hidden(tool):
         return
-    active = hypr.active_window() or {}
-    from . import xfocus
-    if active.get("address") != tool.get("address") and not xfocus.has_focus(tool):
+    active = plat.active_window()
+    if not _in_use(tool, active.id if active else None):
         hide(cfg, tool)
 
 
-def on_focus_change(cfg: dict, active_address: str | None = None) -> None:
+def on_focus_change(cfg: dict, active_id: str | None = None) -> None:
     """Called by the tray for every focus change: hide the tool once focus leaves it."""
     if not enabled(cfg) or in_grace():
         return
-    if active_address is None:
-        active_address = (hypr.active_window() or {}).get("address", "")
+    if active_id is None:
+        active = backends.current().active_window()
+        active_id = active.id if active else ""
     tool = tool_window(cfg)
-    norm = lambda a: (a or "").lower().removeprefix("0x")  # events omit the 0x
-    if tool and not is_hidden(tool) and norm(tool.get("address")) != norm(active_address):
+    if tool and not is_hidden(tool) and tool.id != active_id:
         hide(cfg, tool)

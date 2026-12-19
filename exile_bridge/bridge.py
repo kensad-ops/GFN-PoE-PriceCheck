@@ -8,23 +8,21 @@ detour through a Google Doc:
   2. On this PC we download the doc's text and put it on the clipboard.
   3. We hand it to Awakened PoE Trade / Exiled Exchange 2.
 
-Keys go through Hyprland's send_shortcut dispatcher. Wayland apps can't see
-other windows, so the game window is found through Hyprland's IPC, matched
-against patterns from the config.
+Windows, keys and the clipboard go through the platform backend
+(backends.current()); windows are matched against patterns from the config.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
 
-from . import APP, attach, hypr, paths, visibility, xfocus
+from . import attach, backends, keys, paths, visibility
+from .backends import Window, window_matches
 from .config import UserError
 from .logs import log
 
@@ -38,24 +36,7 @@ ITEM_PREFIXES = (
     "아이템 희귀도: ", "稀有度: ", "レアリティ: ",
 )
 
-# Characters we can type, on a US keyboard layout. The streamed game runs on a
-# remote PC that reads physical keys, so US-layout keys are what it expects.
-_US_PLAIN = {
-    " ": "space", "/": "slash", ".": "period", ",": "comma", "'": "apostrophe",
-    "-": "minus", "=": "equal", ";": "semicolon", "[": "bracketleft",
-    "]": "bracketright", "\\": "backslash", "`": "grave",
-}
-_US_SHIFTED = {
-    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8",
-    "(": "9", ")": "0", "_": "minus", "+": "equal", ":": "semicolon",
-    '"': "apostrophe", "?": "slash", "<": "comma", ">": "period",
-    "{": "bracketleft", "}": "bracketright", "|": "backslash", "~": "grave",
-}
-
-CLICK_TOOLS = {
-    "wlrctl": ["wlrctl", "pointer", "click", "left"],
-    "ydotool": ["ydotool", "click", "0xC0"],
-}
+text_to_keys = keys.text_to_keys
 
 
 def sleep_ms(ms: float) -> None:
@@ -65,9 +46,7 @@ def sleep_ms(ms: float) -> None:
 def notify(cfg: dict | None, message: str, urgency: str = "normal") -> None:
     if cfg is not None and not cfg["general"]["notify"]:
         return
-    if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-a", APP, "-i", str(paths.ICON_FILE), "-u", urgency, "Exile Bridge", message],
-                       check=False)
+    backends.current().notify(message, urgency, paths.ICON_FILE)
 
 
 # --------------------------------------------------------------------------- keyboard
@@ -75,18 +54,13 @@ def notify(cfg: dict | None, message: str, urgency: str = "normal") -> None:
 class Keyboard:
     """Sends key presses to one window."""
 
-    def __init__(self, cfg: dict, window: dict | None):
+    def __init__(self, cfg: dict, window: Window | None):
         self.delay = cfg["timing"]["key_delay_ms"] / 1000
         self.hold_ms = cfg["timing"]["key_hold_ms"]
         self.window = window
 
-    def press(self, spec: str, window: dict | None = None) -> None:
-        win = window or self.window
-        target = hypr.target_of(win)
-        if target.startswith("address:"):
-            hypr.focus_window(target.removeprefix("address:"))
-        xfocus.ensure(win)  # the trade tool may hold X11 focus behind Hyprland's back
-        hypr.send_shortcut(spec, target, self.hold_ms)
+    def press(self, spec: str, window: Window | None = None) -> None:
+        backends.current().send_key(spec, window or self.window, self.hold_ms)
         if self.delay:
             time.sleep(self.delay)
 
@@ -104,20 +78,6 @@ class Keyboard:
         ensure_clipboard(text)
         sleep_ms(sync_ms)
         self.press("CTRL, V")
-
-
-def text_to_keys(text: str) -> list[str]:
-    keys = []
-    for ch in text:
-        if ch.isascii() and ch.isalnum():
-            keys.append(f"SHIFT, {ch.lower()}" if ch.isupper() else ch)
-        elif ch in _US_PLAIN:
-            keys.append(_US_PLAIN[ch])
-        elif ch in _US_SHIFTED:
-            keys.append(f"SHIFT, {_US_SHIFTED[ch]}")
-        else:
-            raise UserError(f"Can't type the character {ch!r}: only US-keyboard ASCII is supported.")
-    return keys
 
 
 # --------------------------------------------------------------------------- google doc
@@ -211,17 +171,11 @@ def wait_for_item(cfg: dict, baseline: str | None) -> str:
 # --------------------------------------------------------------------------- clipboard / click
 
 def set_clipboard(text: str) -> None:
-    if not shutil.which("wl-copy"):
-        raise UserError("wl-copy is missing: install wl-clipboard.")
-    subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8"], input=text.encode(), check=True)
+    backends.current().set_clipboard(text)
 
 
 def read_clipboard() -> str:
-    try:
-        r = subprocess.run(["wl-paste", "-n", "-t", "text"], capture_output=True, timeout=2)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return r.stdout.decode(errors="replace")
+    return backends.current().read_clipboard()
 
 
 def is_tool_marker(text: str) -> bool:
@@ -229,10 +183,11 @@ def is_tool_marker(text: str) -> bool:
     return text.startswith("__") and "_FORCE_EMPTY_" in text
 
 
-def _wait_focus(win: dict, timeout_ms: float) -> bool:
+def _wait_focus(win: Window, timeout_ms: float) -> bool:
+    plat = backends.current()
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
-        if xfocus.has_focus(win):
+        if plat.holds_keyboard_focus(win):
             return True
         time.sleep(0.02)
     return False
@@ -259,17 +214,6 @@ def ensure_clipboard(text: str) -> None:
         set_clipboard(text)
 
 
-def click_command(cfg: dict) -> list[str]:
-    choice = cfg["paste"]["click_tool"]
-    names = list(CLICK_TOOLS) if choice == "auto" else [choice]
-    for name in names:
-        if name not in CLICK_TOOLS:
-            raise UserError(f"Unknown click tool {name!r}: use auto, wlrctl or ydotool.")
-        if shutil.which(CLICK_TOOLS[name][0]):
-            return CLICK_TOOLS[name]
-    raise UserError('The "click" paste method needs wlrctl or ydotool. Install one, or use the "hotkey" method.')
-
-
 def paste_field(cfg: dict) -> tuple[int, int]:
     field = cfg["paste"]["field"]
     if len(field) == 2:
@@ -288,7 +232,7 @@ def save_paste_field(x: int, y: int) -> None:
 
 # --------------------------------------------------------------------------- actions
 
-def require_game(cfg: dict) -> dict:
+def require_game(cfg: dict) -> Window:
     g = cfg["game"]
     if not g.get("class") and not g.get("title"):
         raise UserError("The game window isn't set: fill in Settings > Windows.")
@@ -298,32 +242,33 @@ def require_game(cfg: dict) -> dict:
     return game
 
 
-def game_context(cfg: dict) -> dict | None:
+def game_context(cfg: dict) -> Window | None:
     """The game window if you're in the game, else None.
 
     You're in the game when the game window is focused, or when the trade tool
-    is: its overlay sits on top of the game and takes focus on Hyprland.
+    is: its overlay sits on top of the game and takes focus.
     """
-    win = hypr.active_window()
+    win = backends.current().active_window()
     if not win:
         return None
     if attach.is_game_window(cfg, win):
         return win
-    if hypr.window_matches(win, {"class": cfg["trade_tool"]["class"]}):
-        return next((w for w in hypr.clients() if attach.is_game_window(cfg, w)), None)
+    if window_matches(win, {"class": cfg["trade_tool"]["class"]}):
+        return attach.find_game(cfg)
     return None
 
 
 def price_check(cfg: dict) -> None:
     game = require_game(cfg)
+    plat = backends.current()
     t, gfn, tool_cfg, paste = cfg["timing"], cfg["gfn"], cfg["trade_tool"], cfg["paste"]
     method = paste["method"]
     if method not in ("click", "hotkey"):
         raise UserError(f'The paste method must be "click" or "hotkey", not {method!r}.')
     if method == "click":  # fail before touching the game
-        click = click_command(cfg)
+        plat.click_tool(cfg)
         field = paste_field(cfg)
-    log.info("price check: start (game %r, paste=%s)", game.get("title"), method)
+    log.info("price check: start (game %r, paste=%s)", game.title, method)
 
     # Read what the doc holds now, while the keys go to the game, to tell the
     # new item from the previous one.
@@ -356,7 +301,7 @@ def price_check(cfg: dict) -> None:
     item = wait_for_item(cfg, baseline.get("text")) + "\n"
     log.info("price check: %s", item.splitlines()[min(2, len(item.splitlines()) - 1)])
 
-    tool = hypr.find_window(tool_cfg)
+    tool = plat.find_window(tool_cfg)
     if tool is None:
         log.warning("price check: no trade tool window matches %r", tool_cfg["class"])
     elif visibility.enabled(cfg):
@@ -383,7 +328,7 @@ def price_check(cfg: dict) -> None:
         # The tool only focuses its overlay if it was "used recently"; otherwise
         # the price check shows up but can't be clicked or closed with Esc.
         # If it hasn't taken focus shortly after, activate the overlay once.
-        tool = hypr.find_window(tool_cfg)
+        tool = plat.find_window(tool_cfg)
         if tool and not _wait_focus(tool, t["tool_open_ms"]):
             log.info("price check: activating the tool's overlay")
             kb.press(tool_cfg["overlay_key"])
@@ -392,18 +337,18 @@ def price_check(cfg: dict) -> None:
         return
 
     set_clipboard(item)
-    old_cursor = hypr.cursor_pos()
+    old_cursor = plat.cursor_pos()
     kb.press(tool_cfg["overlay_key"])  # through the game window to the tool's global hotkey
     sleep_ms(t["tool_open_ms"])
-    hypr.move_cursor(*field)
+    plat.move_cursor(*field)
     sleep_ms(30)
-    subprocess.run(click, check=True)  # focuses the field; no Ctrl+A: the tool clears it after each search
+    plat.click(cfg)  # focuses the field; no Ctrl+A: the tool clears it after each search
     sleep_ms(50)
-    tool = hypr.find_window(tool_cfg) or tool
+    tool = plat.find_window(tool_cfg) or tool
     ensure_clipboard(item)
     kb.press("CTRL, V", window=tool)
     sleep_ms(30)
-    hypr.move_cursor(*old_cursor)
+    plat.move_cursor(*old_cursor)
     visibility.touch()
     log.info("price check: done (click)")
 
@@ -424,7 +369,7 @@ def parse_macro_step(step: str, paste: bool = False) -> tuple[str, str]:
     if not sep or kind not in ("key", "text", "sleep"):
         raise UserError(f'Bad macro step {step!r}: use "key:MODS, KEY", "text:..." or "sleep:MS".')
     if kind == "key":
-        hypr.parse_key(arg)
+        keys.modifiers(arg)
     elif kind == "text" and not paste:
         text_to_keys(arg)
     elif kind == "sleep":
@@ -457,12 +402,12 @@ def run_macro(cfg: dict, name: str) -> None:
 def passthrough(cfg: dict, key: str) -> bool:
     """Re-send a bound key to the focused window when it isn't the game.
 
-    Hyprland binds are global, so a bind on F6 would otherwise swallow F6 in
-    every other app. Returns True if the key was passed on.
+    Desktop hotkeys (e.g. Hyprland binds) are global, so a bind on F6 would
+    otherwise swallow F6 in every other app. Returns True if the key was passed on.
     """
     if game_context(cfg) is not None:
         return False
-    hypr.send_shortcut(key, "activewindow")
+    backends.current().pass_key(key)
     return True
 
 
@@ -488,16 +433,12 @@ def check(cfg: dict) -> list[tuple[bool, str, str]]:
     def report(ok: bool, msg: str, hint: str = "") -> None:
         out.append((ok, msg, "" if ok else hint))
 
-    try:
-        hypr.request("j/version")
-        report(True, "Hyprland IPC socket reachable")
-    except UserError as e:
-        report(False, str(e))
+    plat = backends.current()
+    if not plat.check_basics(cfg, report):
         return out
-    report(bool(shutil.which("wl-copy")), "wl-copy installed", "Install wl-clipboard.")
     if cfg["paste"]["method"] == "click":
         try:
-            report(True, f"click tool: {click_command(cfg)[0]}")
+            report(True, f"click tool: {plat.click_tool(cfg)}")
         except UserError as e:
             report(False, str(e))
         try:
@@ -509,26 +450,27 @@ def check(cfg: dict) -> list[tuple[bool, str, str]]:
     if not g.get("class") and not g.get("title"):
         report(False, "game window not set", "Fill in Settings > Windows.")
     else:
-        game = next((w for w in hypr.clients() if attach.is_game_window(cfg, w)), None)
-        report(game is not None, "GeForce NOW window found" + (f": {game['title']!r}" if game else ""),
+        try:
+            game = attach.find_game(cfg)
+        except UserError as e:
+            report(False, str(e))
+            return out
+        report(game is not None, "GeForce NOW window found" + (f": {game.title!r}" if game else ""),
                "Start the game in GeForce NOW, then pick its window in Settings > Windows.")
         if game:
-            report(bool(game.get("xwayland")), "GeForce NOW runs under XWayland",
-                   "APT/EE2 can't see native Wayland windows. Try: "
-                   "flatpak override --user --nosocket=wayland com.nvidia.geforcenow")
+            plat.check_game(cfg, game, report)
             wanted = {attach.tool_window_title(t) for t in attach.DEFAULT_TITLES}
             if cfg["attach"]["mode"] == "rename":
-                want = attach.target_title(cfg, game["title"])
-                report(game["title"] == want, f"window title is what the trade tool looks for ({want!r})",
+                want = attach.target_title(cfg, game.title)
+                report(game.title == want, f"window title is what the trade tool looks for ({want!r})",
                        "The tray renames it within a second; or run: exile-bridge attach")
-                report(bool(shutil.which("xprop")), "xprop installed (renames the window)", "Install xorg-xprop.")
             else:
-                report(game["title"] in wanted,
-                       f"window title {game['title']!r} is one the trade tools look for ({', '.join(sorted(wanted))})",
+                report(game.title in wanted,
+                       f"window title {game.title!r} is one the trade tools look for ({', '.join(sorted(wanted))})",
                        "Turn on window renaming in Settings > Windows.")
 
-    tool = hypr.find_window(cfg["trade_tool"])
-    report(tool is not None, "trade tool window found" + (f": {tool['class']}" if tool else ""),
+    tool = plat.find_window(cfg["trade_tool"])
+    report(tool is not None, "trade tool window found" + (f": {tool.cls}" if tool else ""),
            "Start a trade tool from the tray menu.")
     if cfg["paste"]["method"] == "hotkey":
         active = {"apt": ("awakened-poe-trade", "APT"), "ee2": ("exiled-exchange-2", "EE2")}.get(cfg["tools"]["active"])
@@ -536,18 +478,11 @@ def check(cfg: dict) -> list[tuple[bool, str, str]]:
             locked = _tool_locked_hotkey(tid)
             if locked is None:
                 continue
-            want = hypr.parse_key(cfg["trade_tool"]["price_check_key"])
-            have = hypr.parse_key(locked)
-            same = (sorted(want[0].split()), want[1].upper()) == (sorted(have[0].split()), have[1].upper())
-            report(same, f"{title}'s locked price-check hotkey is {locked!r}",
+            report(keys.same_key(cfg["trade_tool"]["price_check_key"], locked),
+                   f"{title}'s locked price-check hotkey is {locked!r}",
                    f"Set Settings > Price check > 'Price check (locked)' to {locked!r}, or change it in {title}.")
-    if tool and visibility.enabled(cfg):
-        report(paths.HYPR_BINDS_FILE.exists() and "hide_tool = true" in paths.HYPR_BINDS_FILE.read_text(),
-               "hide-when-idle window rule generated",
-               "Save the settings (or run exile-bridge apply-hotkeys) to update the Hyprland rules.")
     if tool:
-        report(bool(tool.get("xwayland")), "trade tool runs under XWayland",
-               "Add --ozone-platform=x11 to its launch arguments.")
+        plat.check_tool(cfg, tool, report)
 
     try:
         text = fetch_doc_text(cfg)

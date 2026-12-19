@@ -1,36 +1,31 @@
-"""Command line: `exile-bridge COMMAND`. Hyprland binds call price-check / macro."""
+"""Command line: `exile-bridge COMMAND`. Hotkeys run price-check / macro / show-tool."""
 
 from __future__ import annotations
 
 import argparse
-import fcntl
 import sys
 import time
 
-from . import APP, __version__, attach, bridge, config, desktop, hypr, logs, paths, tools
+from . import APP, __version__, attach, backends, bridge, config, desktop, logs, paths, tools
 from .config import UserError
 from .logs import log
 
 
 def _single_instance():
     """A held lock, or None if another price check / macro is running."""
-    paths.STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fh = open(paths.STATE_DIR / "action.lock", "w")
-    try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        fh.close()
-        return None
-    return fh
+    return backends.current().lock(paths.STATE_DIR / "action.lock")
 
 
 def _print_windows() -> None:
-    active = (hypr.active_window() or {}).get("address")
-    print(f"{'':2}{'XWAYLAND':9}{'CLASS':32}TITLE")
-    for w in hypr.clients():
-        mark = "* " if w.get("address") == active else "  "
-        print(f"{mark}{'yes' if w.get('xwayland') else 'no':9}{w.get('class', '')[:31]:32}{w.get('title', '')}")
-    print("\n* = focused. APT/EE2 can only see windows with XWAYLAND = yes.")
+    plat = backends.current()
+    active = plat.active_window()
+    header = plat.window_note_header()
+    note_w = len(header) + 1 if header else 0
+    print(f"{'':2}{header:{note_w}}{'CLASS':32}TITLE")
+    for w in plat.windows():
+        mark = "* " if active and w.id == active.id else "  "
+        print(f"{mark}{plat.window_note(w):{note_w}}{w.cls[:31]:32}{w.title}")
+    print("\n* = focused." + (" APT/EE2 can only see windows with XWAYLAND = yes." if header == "XWAYLAND" else ""))
 
 
 def _calibrate(seconds: int) -> None:
@@ -39,7 +34,7 @@ def _calibrate(seconds: int) -> None:
     for left in range(seconds, 0, -1):
         print(f"  capturing in {left}…", end="\r", flush=True)
         time.sleep(1)
-    x, y = hypr.cursor_pos()
+    x, y = backends.current().cursor_pos()
     bridge.save_paste_field(x, y)
     print(f"\nSaved x={x}, y={y} to {paths.CALIBRATION_FILE}")
 
@@ -91,7 +86,7 @@ def _tools_cmd(cfg: dict, args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog=APP, description="Path of Exile trade tools on GeForce NOW (Linux, Hyprland).")
+    ap = argparse.ArgumentParser(prog=APP, description="Path of Exile trade tools on GeForce NOW.")
     ap.add_argument("--version", action="version", version=f"{APP} {__version__}")
     ap.add_argument("--passthrough", metavar="KEY",
                     help="the key this was bound to; sent on to other apps when the game isn't focused")
@@ -109,8 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
     at = sub.add_parser("attach", help="rename the GeForce NOW window so the trade tool attaches to it")
     at.add_argument("--watch", action="store_true", help="keep renaming it whenever its title changes")
     sub.add_parser("doc", help="print the Google Doc's text")
-    ah = sub.add_parser("apply-hotkeys", help="regenerate the Hyprland binds file and reload Hyprland")
-    ah.add_argument("--no-reload", action="store_true", help="only write the file")
+    ah = sub.add_parser("apply-hotkeys", help="install the hotkeys (Hyprland: write the binds file and reload)")
+    ah.add_argument("--no-reload", action="store_true", help="don't reload the desktop's config")
     sub.add_parser("paths", help="show where files are kept")
 
     t = sub.add_parser("tools", help="manage Awakened PoE Trade / Exiled Exchange 2")
@@ -142,9 +137,11 @@ def main(argv: list[str] | None = None) -> int:
             _print_windows()
             return 0
         if cmd == "paths":
+            plat = backends.current()
             for label, p in (("config", paths.CONFIG_FILE), ("data", paths.DATA_DIR), ("state/logs", paths.STATE_DIR),
-                             ("hyprland binds", paths.HYPR_BINDS_FILE)):
+                             *plat.extra_paths()):
                 print(f"{label:15} {p}")
+            print(f"{'platform':15} {plat.label}")
             return 0
         cfg = config.load()
         if cmd == "check":
@@ -170,13 +167,12 @@ def main(argv: list[str] | None = None) -> int:
             print(bridge.fetch_doc_text(cfg))
             return 0
         if cmd == "apply-hotkeys":
-            desktop.apply_hotkeys(cfg, reload=not args.no_reload)
-            print(f"Wrote {paths.HYPR_BINDS_FILE}" + ("" if args.no_reload else " and reloaded Hyprland") + ".")
+            print(desktop.apply_hotkeys(cfg, reload=not args.no_reload) + ".")
             return 0
         if cmd == "tools":
             return _tools_cmd(cfg, args)
 
-        # price-check / macro: run from a Hyprland bind.
+        # price-check / macro / show-tool: run from a hotkey.
         if args.passthrough and bridge.passthrough(cfg, args.passthrough):
             return 0
         lock = _single_instance()

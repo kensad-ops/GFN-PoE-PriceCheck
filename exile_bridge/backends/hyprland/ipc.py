@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import socket
 import time
 
-from .config import UserError
+from ... import keys
+from ...config import UserError
 
 
 def _socket_path() -> str:
@@ -82,25 +82,7 @@ def move_cursor(x: int, y: int) -> None:
 
 # --------------------------------------------------------------------------- keys
 
-def parse_key(spec: str) -> tuple[str, str]:
-    """Split a key spec into (mods, key).
-
-    Accepts "CTRL ALT, C" (config style) and "CTRL + ALT + C" (Hyprland bind
-    style); "F7" has no mods.
-    """
-    spec = spec.strip()
-    if "," in spec:
-        mods, key = spec.rsplit(",", 1)
-    elif "+" in spec.strip("+"):
-        *mods_list, key = [p.strip() for p in spec.split("+")]
-        mods = " ".join(mods_list)
-    else:
-        return "", spec
-    return " ".join(mods.upper().split()), key.strip()
-
-
-_MOD_KEYS = {"SHIFT": "Shift_L", "CTRL": "Control_L", "CONTROL": "Control_L", "ALT": "Alt_L",
-             "SUPER": "Super_L", "WIN": "Super_L", "LOGO": "Super_L", "MOD4": "Super_L"}
+_MOD_KEYS = {"SHIFT": "Shift_L", "CTRL": "Control_L", "ALT": "Alt_L", "SUPER": "Super_L"}
 
 
 def send_shortcut(spec: str, target: str = "activewindow", hold_ms: float = 20) -> None:
@@ -117,11 +99,7 @@ def send_shortcut(spec: str, target: str = "activewindow", hold_ms: float = 20) 
     focused window, so the target window is focused first. Otherwise keys
     meant for the game land in the trade tool whenever it has focus.
     """
-    mods, key = parse_key(spec)
-    mod_names = mods.split()
-    for m in mod_names:
-        if m not in _MOD_KEYS:
-            raise UserError(f"Unknown modifier {m!r} in {spec!r}: use SHIFT, CTRL, ALT or SUPER.")
+    mod_names, key = keys.modifiers(spec)
     if target.startswith("address:"):
         focus_window(target.removeprefix("address:"))
 
@@ -140,28 +118,3 @@ def send_shortcut(spec: str, target: str = "activewindow", hold_ms: float = 20) 
     for m in reversed(mod_names):
         held.remove(m)
         key_state(_MOD_KEYS[m], "up", held)
-
-
-# --------------------------------------------------------------------------- windows
-
-def window_matches(win: dict, patterns: dict) -> bool:
-    """True if the window matches every pattern that is set (class, title)."""
-    cls, title = patterns.get("class") or "", patterns.get("title") or ""
-    if not cls and not title:
-        return False
-    try:
-        if cls and not re.search(cls, win.get("class", "")):
-            return False
-        if title and not re.search(title, win.get("title", "")):
-            return False
-    except re.error as e:
-        raise UserError(f"Bad window pattern: {e}") from e
-    return True
-
-
-def find_window(patterns: dict) -> dict | None:
-    return next((w for w in clients() if window_matches(w, patterns)), None)
-
-
-def target_of(win: dict | None) -> str:
-    return f"address:{win['address']}" if win else "activewindow"

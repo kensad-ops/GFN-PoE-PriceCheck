@@ -1,9 +1,10 @@
 """Managing Awakened PoE Trade and Exiled Exchange 2.
 
-Managed tools are AppImages downloaded from their GitHub releases into
-~/.local/share/exile-bridge/tools/<id>/<version>/, with a `current` symlink
-pointing at the version to launch. Downloads are checked against the sha512
-that electron-builder publishes in latest-linux.yml.
+Managed tools are downloaded from their GitHub releases into
+<data dir>/tools/<id>/<version>/: the AppImage on Linux, the portable .exe on
+Windows. `current` (a symlink; a text file on Windows) names the version to
+launch. Downloads are checked against the sha512 that electron-builder
+publishes (latest-linux.yml / latest.yml) when it lists that file.
 
 A tool can also use a custom command instead (for example an AUR package).
 """
@@ -16,8 +17,6 @@ import json
 import os
 import re
 import shutil
-import signal
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -25,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import paths
+from . import backends, paths
 from .config import UserError
 from .logs import log
 
@@ -35,17 +34,37 @@ class Tool:
     id: str
     name: str
     game: str
-    repo: str          # GitHub owner/name
-    asset: str         # regex for the AppImage asset name; group 1 = version
-    exe: str           # executable name inside the AppImage / package
+    repo: str                  # GitHub owner/name
+    assets: dict[str, str]     # per OS: regex for the release file; group 1 = version
+    exes: dict[str, str]       # per OS: process name of the running app
+
+    @property
+    def asset(self) -> str:
+        os_ = backends.current().os
+        if os_ not in self.assets:
+            raise UserError(f"{self.name} has no download for this operating system.")
+        return self.assets[os_]
+
+    @property
+    def exe(self) -> str:
+        return self.exes.get(backends.current().os, "")
 
 
+# electron-builder's release files. On Windows the portable .exe unpacks itself
+# and runs "<product name>.exe": that's the process to look for (to be
+# confirmed on Windows).
 TOOLS: dict[str, Tool] = {
     "apt": Tool("apt", "Awakened PoE Trade", "Path of Exile", "SnosMe/awakened-poe-trade",
-                r"^Awakened-PoE-Trade-(.+)\.AppImage$", "awakened-poe-trade"),
+                {"linux": r"^Awakened-PoE-Trade-(\d[^-]*)\.AppImage$",
+                 "windows": r"^Awakened-PoE-Trade-(\d[^-]*)\.exe$"},
+                {"linux": "awakened-poe-trade", "windows": "Awakened PoE Trade.exe"}),
     "ee2": Tool("ee2", "Exiled Exchange 2", "Path of Exile 2", "Kvan7/Exiled-Exchange-2",
-                r"^Exiled-Exchange-2-(.+)\.AppImage$", "exiled-exchange-2"),
+                {"linux": r"^Exiled-Exchange-2-(\d[^-]*)\.AppImage$",
+                 "windows": r"^Exiled-Exchange-2-(\d[^-]*)\.exe$"},
+                {"linux": "exiled-exchange-2", "windows": "Exiled Exchange 2.exe"}),
 }
+
+MANIFESTS = {"linux": "latest-linux.yml", "windows": "latest.yml"}
 
 
 def get(tool_id: str) -> Tool:
@@ -75,28 +94,46 @@ def tool_dir(tool: Tool) -> Path:
     return paths.TOOLS_DIR / tool.id
 
 
+def _release_file(version_dir: Path, tool: Tool) -> Path | None:
+    """The downloaded release file in a version folder, for this OS."""
+    if not version_dir.is_dir():
+        return None
+    pattern = re.compile(tool.asset)
+    return next((p for p in sorted(version_dir.iterdir()) if p.is_file() and pattern.match(p.name)), None)
+
+
 def installed_versions(tool: Tool) -> list[str]:
     """Installed versions, newest first."""
     d = tool_dir(tool)
     if not d.is_dir():
         return []
-    found = [p.name for p in d.iterdir() if p.is_dir() and not p.is_symlink() and any(p.glob("*.AppImage"))]
+    found = [p.name for p in d.iterdir() if p.is_dir() and not p.is_symlink() and _release_file(p, tool)]
     return sorted(found, key=_version_key, reverse=True)
 
 
-def current_version(tool: Tool) -> str | None:
+def _read_current(tool: Tool) -> str | None:
     link = tool_dir(tool) / "current"
-    if link.is_symlink() and link.resolve().is_dir():
-        return link.resolve().name
+    if link.is_symlink():
+        return link.resolve().name if link.resolve().is_dir() else None
+    if link.is_file():  # Windows: symlinks need admin rights there
+        name = link.read_text().strip()
+        return name if (tool_dir(tool) / name).is_dir() else None
+    return None
+
+
+def current_version(tool: Tool) -> str | None:
+    found = _read_current(tool)
+    if found:
+        return found
     versions = installed_versions(tool)
     return versions[0] if versions else None
 
 
-def appimage_path(tool: Tool, version: str | None = None) -> Path | None:
+def executable_path(tool: Tool, version: str | None = None) -> Path | None:
     version = version or current_version(tool)
     if not version:
         return None
-    return next((tool_dir(tool) / version).glob("*.AppImage"), None)
+    return _release_file(tool_dir(tool) / version, tool)
 
 
 def set_current(tool: Tool, version: str) -> None:
@@ -106,7 +143,10 @@ def set_current(tool: Tool, version: str) -> None:
     tmp = link.with_name("current.tmp")
     if tmp.is_symlink() or tmp.exists():
         tmp.unlink()
-    tmp.symlink_to(version)
+    if os.name == "nt":
+        tmp.write_text(version + "\n")
+    else:
+        tmp.symlink_to(version)
     os.replace(tmp, link)
     log.info("%s: current version is now %s", tool.id, version)
 
@@ -119,7 +159,7 @@ def remove_version(tool: Tool, version: str) -> None:
         raise UserError(f"Stop {tool.name} before removing the version it's running.")
     shutil.rmtree(d)
     link = tool_dir(tool) / "current"
-    if link.is_symlink() and not link.exists():
+    if (link.is_symlink() or link.is_file()) and _read_current(tool) is None:
         link.unlink()
         rest = installed_versions(tool)
         if rest:
@@ -167,7 +207,8 @@ def latest_release(tool: Tool) -> Release:
         if not m:
             continue
         sha = None
-        manifest = assets.get("latest-linux.yml")
+        manifest_name = MANIFESTS.get(backends.current().os, "")
+        manifest = assets.get(manifest_name)
         if manifest:
             try:
                 text = _get_text(manifest["browser_download_url"])
@@ -175,10 +216,10 @@ def latest_release(tool: Tool) -> Release:
                     sha_m = re.search(r"^sha512:\s*(\S+)", text, re.M)
                     sha = sha_m.group(1) if sha_m else None
             except (urllib.error.URLError, OSError):
-                log.warning("%s: couldn't read latest-linux.yml, the download won't be verified", tool.id)
+                log.warning("%s: couldn't read %s, the download won't be verified", tool.id, manifest_name)
         return Release(m.group(1), asset["browser_download_url"], asset["size"], sha,
                        data.get("published_at", ""), data.get("html_url", ""))
-    raise UserError(f"The latest {tool.name} release has no Linux AppImage.")
+    raise UserError(f"The latest {tool.name} release has no download for {backends.current().label}.")
 
 
 def update_available(tool: Tool, release: Release) -> bool:
@@ -243,7 +284,7 @@ def launch_command(cfg: dict, tool: Tool) -> list[str]:
         if not os.access(exe, os.X_OK):
             raise UserError(f"{tool.name}: {command} isn't an executable.")
         return [exe, *args]
-    image = appimage_path(tool)
+    image = executable_path(tool)
     if image is None:
         raise UserError(f"{tool.name} isn't installed yet: install it from Settings > Trade tools.")
     return [str(image), *args]
@@ -251,25 +292,7 @@ def launch_command(cfg: dict, tool: Tool) -> list[str]:
 
 def _processes(tool: Tool) -> list[int]:
     """PIDs of running instances, however they were started."""
-    pids = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            exe = os.readlink(entry / "exe")
-            argv0 = (entry / "cmdline").read_bytes().split(b"\0", 1)[0].decode(errors="replace")
-        except OSError:
-            continue
-        # argv[0] covers packages that run the app through a shared electron binary.
-        # Skip Electron's helper processes (zygote, renderer, ...): they go with the main one.
-        if tool.exe in (os.path.basename(exe), os.path.basename(argv0)):
-            try:
-                cmdline = (entry / "cmdline").read_bytes()
-            except OSError:
-                continue
-            if b"--type=" not in cmdline:
-                pids.append(int(entry.name))
-    return pids
+    return backends.current().processes(tool.exe) if tool.exe else []
 
 
 def is_running(tool: Tool) -> bool:
@@ -281,34 +304,25 @@ def launch(cfg: dict, tool: Tool) -> None:
         log.info("%s: already running", tool.id)
         return
     cmd = launch_command(cfg, tool)
-    env = dict(os.environ)
-    if not shutil.which("fusermount") and not shutil.which("fusermount3"):
-        env["APPIMAGE_EXTRACT_AND_RUN"] = "1"  # no FUSE: unpack to /tmp instead of mounting
     paths.STATE_DIR.mkdir(parents=True, exist_ok=True)
     logfile = paths.tool_log(tool.id).open("ab")
     logfile.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} starting: {' '.join(cmd)}\n".encode())
     logfile.flush()
-    subprocess.Popen(cmd, stdout=logfile, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                     env=env, start_new_session=True, cwd=str(Path.home()))
+    backends.current().spawn_detached(cmd, logfile, Path.home())
     logfile.close()
     log.info("%s: launched %s", tool.id, cmd[0])
 
 
 def stop(tool: Tool, timeout: float = 5.0) -> None:
+    plat = backends.current()
     pids = _processes(tool)
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        plat.terminate(pid)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and is_running(tool):
         time.sleep(0.1)
     for pid in _processes(tool):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        plat.terminate(pid, force=True)
     if pids:
         log.info("%s: stopped", tool.id)
 

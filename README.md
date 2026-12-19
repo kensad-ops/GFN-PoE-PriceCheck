@@ -300,22 +300,27 @@ install.sh                   per-user installer
 hypr/exile-bridge.lua        Hyprland module: binds + window rules, loaded with require()
 exile_bridge/
 ├── __init__.py              name and version
-├── cli.py                   command line; what Hyprland binds call
+├── cli.py                   command line; what hotkeys call
 ├── config.py                config defaults, loading, saving (small TOML writer)
-├── paths.py                 XDG file locations
+├── paths.py                 file locations (XDG on Linux, AppData on Windows)
 ├── logs.py                  logging to the state folder
-├── hypr.py                  Hyprland IPC: queries, dispatchers, real key presses
-├── xfocus.py                X11 keyboard focus repair (python-xlib)
-├── bridge.py                price check, chat macros, Google Doc, clipboard, setup check
-├── attach.py                renames the GFN window so the trade tool attaches
-├── visibility.py            hides / shows the trade tool's window
-├── tools.py                 AppImage downloads, versions, launching, stopping
-├── desktop.py               generated Hyprland binds file, autostart entry
+├── keys.py                  key specs ("CTRL ALT, C"), US-layout typing
+├── bridge.py                price check, chat macros, Google Doc, setup check
+├── attach.py                decides the GFN window's title so the trade tool attaches
+├── visibility.py            when to hide / show the trade tool's window
+├── tools.py                 trade tool downloads, versions, launching, stopping
+├── desktop.py               hotkeys and autostart (through the backend)
+├── backends/                everything that depends on the desktop or OS
+│   ├── base.py              the Platform interface and Window type
+│   ├── linux.py             shared Linux parts: processes, notifications, autostart, clipboard
+│   ├── x11.py               X11/XWayland: renaming windows (xprop), focus repair (python-xlib)
+│   ├── hyprland/            the Hyprland backend: IPC, keys, binds file, focus events
+│   └── windows.py           Windows: skeleton, not written yet
 ├── data/
 │   ├── config.example.toml  commented config reference
 │   └── exile-bridge.svg     icon
 └── gui/                     PySide6
-    ├── app.py               tray icon, menu, focus event listener, setup check window
+    ├── app.py               tray icon, menu, setup check window
     ├── settings.py          settings window (7 tabs)
     ├── logviewer.py         live log viewer
     └── workers.py           background tasks for network and downloads
@@ -323,12 +328,19 @@ exile_bridge/
 
 How the pieces connect:
 
-- **Hotkeys:** `hypr/exile-bridge.lua` loads `~/.local/share/exile-bridge/hypr/binds.lua`, which
-  `desktop.py` writes from `[hotkeys]`. Each bind runs `exile-bridge --passthrough KEY ACTION`.
-- **A price check** (`bridge.price_check`) uses `hypr.py` and `xfocus.py` to send keys, downloads the
-  doc, then hands the item over. `visibility.py` brings the tool back first.
-- **The tray** (`gui/app.py`) runs `attach.sync` and `visibility.idle_check` every second, listens to
-  Hyprland's event socket for focus changes, and manages tools through `tools.py`.
+- **Backends:** everything that touches the desktop (windows, keys, clipboard, renaming, hiding,
+  hotkeys, notifications, autostart, processes) goes through `backends.current()`, a `Platform`
+  object. It's picked automatically: Hyprland inside Hyprland, Windows on Windows, otherwise a plain
+  Linux backend that runs the tray and tool manager but can't control windows.
+  `EXILE_BRIDGE_BACKEND=<name>` forces one. To support a new desktop, subclass `Platform` (or
+  `LinuxPlatform`) in `backends/` and register it in `backends/__init__.py`.
+- **Hotkeys (Hyprland):** `hypr/exile-bridge.lua` loads `~/.local/share/exile-bridge/hypr/binds.lua`,
+  which the Hyprland backend writes from `[hotkeys]`. Each bind runs
+  `exile-bridge --passthrough KEY ACTION`.
+- **A price check** (`bridge.price_check`) sends keys through the backend, downloads the doc, then
+  hands the item over. `visibility.py` brings the tool back first.
+- **The tray** (`gui/app.py`) runs `attach.sync` and `visibility.idle_check` every second, listens
+  for focus changes through the backend, and manages tools through `tools.py`.
 
 ## Troubleshooting
 
