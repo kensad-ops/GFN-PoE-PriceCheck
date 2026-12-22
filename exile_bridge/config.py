@@ -24,9 +24,11 @@ DEFAULTS: dict = {
         "launch_tool_on_start": True,
         "stop_tool_on_quit": False,
     },
+    # The cloud gaming window. GeForce NOW names it after the game ("Path of
+    # Exile 2 on GeForce NOW"); Boosteroid calls it just "Boosteroid".
     "game": {
-        "class": r"^(GeForceNOW|com\.nvidia\.geforcenow)$",
-        "title": "Path of Exile",
+        "class": r"^(GeForceNOW|com\.nvidia\.geforcenow|Boosteroid)$",
+        "title": r"Path of Exile|^Boosteroid$",
     },
     "attach": {"mode": "rename", "title": ""},
     "trade_tool": {
@@ -93,6 +95,11 @@ if sys.platform == "win32":
     for _tool in ("apt", "ee2"):
         DEFAULTS["tools"][_tool]["args"] = ["--no-updates"]
 
+# Earlier defaults, upgraded on load when the user never changed them.
+_OLD_GAME_DEFAULTS = [
+    {"class": r"^(GeForceNOW|com\.nvidia\.geforcenow)$", "title": "Path of Exile"},
+]
+
 # Tables whose keys are user data: the user's table replaces the default one
 # instead of being merged into it, so deleted entries stay deleted.
 _REPLACE_TABLES = {("hotkeys",), ("macros",)}
@@ -127,6 +134,9 @@ def load() -> dict:
             user = tomllib.load(f)
         except tomllib.TOMLDecodeError as e:
             raise UserError(f"{paths.CONFIG_FILE} is not valid TOML: {e}") from e
+    game = user.get("game")
+    if isinstance(game, dict) and any(game == old for old in _OLD_GAME_DEFAULTS):
+        user["game"] = dict(DEFAULTS["game"])
     return _merge(DEFAULTS, user)
 
 

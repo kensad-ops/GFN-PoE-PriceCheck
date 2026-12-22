@@ -238,7 +238,7 @@ def require_game(cfg: dict) -> Window:
         raise UserError("The game window isn't set: fill in Settings > Windows.")
     game = game_context(cfg)
     if game is None:
-        raise UserError("The GeForce NOW game window isn't focused.")
+        raise UserError("The cloud gaming window (GeForce NOW / Boosteroid) isn't focused.")
     return game
 
 
@@ -260,6 +260,10 @@ def game_context(cfg: dict) -> Window | None:
 
 def price_check(cfg: dict) -> None:
     game = require_game(cfg)
+    if attach.is_boosteroid(game):
+        # Copying text doesn't work inside a Boosteroid cloud PC (not even in
+        # the game), so the item can never reach the Google Doc.
+        raise UserError("Price check isn't available on Boosteroid: it can't copy text inside the cloud PC.")
     plat = backends.current()
     t, gfn, tool_cfg, paste = cfg["timing"], cfg["gfn"], cfg["trade_tool"], cfg["paste"]
     method = paste["method"]
@@ -474,8 +478,8 @@ def check(cfg: dict) -> list[tuple[bool, str, str]]:
         except UserError as e:
             report(False, str(e))
             return out
-        report(game is not None, "GeForce NOW window found" + (f": {game.title!r}" if game else ""),
-               "Start the game in GeForce NOW, then pick its window in Settings > Windows.")
+        report(game is not None, "game window found" + (f": {game.title!r}" if game else ""),
+               "Start the game in GeForce NOW or Boosteroid, then pick its window in Settings > Windows.")
         if game:
             plat.check_game(cfg, game, report)
             wanted = {attach.tool_window_title(t) for t in attach.DEFAULT_TITLES}

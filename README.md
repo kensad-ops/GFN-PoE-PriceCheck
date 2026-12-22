@@ -157,9 +157,19 @@ sudo pacman -S --needed pyside6 python-xlib xorg-xprop wl-clipboard fuse2
 
 You also need:
 
-- **Path of Exile from Steam** in GeForce NOW. The Steam overlay's browser is the bridge, so the
-  standalone (GGG) version doesn't work.
-- **GeForce NOW under XWayland.** The Flatpak does this by default; `exile-bridge windows` shows it.
+- **Path of Exile from Steam** in GeForce NOW. The Steam overlay's browser is the bridge,
+  so the standalone (GGG) version doesn't work.
+- **The cloud gaming app under XWayland.** The GeForce NOW Flatpak and the Boosteroid app both do this by
+  default; `exile-bridge windows` shows it.
+
+**Boosteroid** is partly supported. Its window is matched by the default window patterns, but it's
+just called "Boosteroid", so nothing tells which game is running: the window gets renamed for the
+**active trade tool** (EE2 → "Path of Exile 2", APT → "Path of Exile").
+
+**Price check doesn't work on Boosteroid**: copying text doesn't work inside a Boosteroid cloud PC (not
+even in the game), so the item can't reach the Google Doc. The price-check hotkey shows a notice there
+instead. The trade tool still attaches, so its other features and the macros can be used (if a macro pastes
+nothing, set Settings > Macros > "Enter text by" to **Type**).
 
 ## Install
 
@@ -245,7 +255,7 @@ The result is `dist\exile-bridge\` and `dist\exile-bridge-windows.zip`. GitHub A
       browser's **home page** to the doc's link.
    4. In the game, press F7, open the **Web browser** so it shows the doc, then press F7 again. Leave the
       browser open in the overlay from now on.
-4. **Windows** tab: with the game running, use **Pick from open windows…** to choose the GFN window.
+4. **Windows** tab: with the game running, use **Pick from open windows…** to choose the GFN / Boosteroid window.
    Leave "Window title" on **Rename** and "Hide the trade tool when not in use" on.
 5. **Price check** tab: "Price check (locked)" must match the trade tool's locked price-check hotkey,
    **Ctrl+Alt+D** by default.
@@ -298,7 +308,7 @@ from the window drops the comments; the fully commented reference is
 | Section | What's in it |
 |---------|--------------|
 | `[general]` | notifications; what the tray does when it starts and quits |
-| `[game]` | regexes for the GFN window's class and title |
+| `[game]` | regexes for the GFN / Boosteroid window's class and title |
 | `[attach]` | window renaming: on/off, and an optional fixed title |
 | `[trade_tool]` | the tool's window class, its overlay and price-check hotkeys, hide when idle |
 | `[gfn]` | the copy-item and Steam overlay keys |

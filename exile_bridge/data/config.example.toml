@@ -14,22 +14,23 @@ check_updates_on_start = true    # check GitHub for trade tool updates when the 
 launch_tool_on_start = true      # launch tools.active when the tray starts
 stop_tool_on_quit = false
 
-# The GeForce NOW window that streams the game.
+# The cloud gaming window that streams the game: GeForce NOW or Boosteroid.
 # Regexes matched against the window's class and title from Hyprland: Wayland
 # apps can't see other windows, but Hyprland can.
 # `exile-bridge windows` (or Settings > Windows > Pick) shows the real values.
 # Set at least one. If you set both, both must match.
 [game]
-class = "^(GeForceNOW|com\\.nvidia\\.geforcenow)$"
-title = "Path of Exile"          # also matches "Path of Exile 2"
+class = "^(GeForceNOW|com\\.nvidia\\.geforcenow|Boosteroid)$"
+title = "Path of Exile|^Boosteroid$"  # GFN: "Path of Exile 2 on GeForce NOW"; Boosteroid: "Boosteroid"
 
 # APT / EE2 attach only to a window titled exactly like their "Window title"
 # setting ("Path of Exile" / "Path of Exile 2"), which can't be reached before
-# they attach. GFN calls its window e.g. "Path of Exile 2 on GeForce NOW", so
-# the tray renames it (X11 property, via xprop).
+# they attach. GFN calls its window e.g. "Path of Exile 2 on GeForce NOW" and
+# Boosteroid just "Boosteroid", so the tray renames it (X11 property, via xprop).
 [attach]
 mode = "rename"                  # "rename" | "off"
-title = ""                       # empty = automatic: EE2's title for PoE 2, APT's otherwise
+title = ""                       # empty = automatic: EE2's title for PoE 2, APT's for PoE 1;
+                                 # if the title doesn't name the game (Boosteroid): the active tool's
 
 # Awakened PoE Trade (PoE 1) / Exiled Exchange 2 (PoE 2).
 [trade_tool]

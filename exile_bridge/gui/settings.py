@@ -61,7 +61,7 @@ class WindowPicker(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Pick the GeForce NOW window")
+        self.setWindowTitle("Pick the cloud gaming window")
         self.resize(760, 360)
         self.platform = backends.current()
         note = self.platform.window_note_header()
@@ -86,7 +86,7 @@ class WindowPicker(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(buttons)
         layout = QVBoxLayout(self)
-        layout.addWidget(_note("Start the game in GeForce NOW first."
+        layout.addWidget(_note("Start the game in GeForce NOW or Boosteroid first."
                                + (" APT/EE2 can only see windows with XWayland = yes." if note == "XWAYLAND" else "")))
         layout.addWidget(self.table)
         layout.addLayout(bottom)
@@ -410,7 +410,7 @@ class SettingsDialog(QDialog):
             "and compares it with these patterns (regular expressions). Set at least one; if both are set, both "
             "must match."
         ))
-        form.addRow("<b>GeForce NOW game window</b>", pick)
+        form.addRow("<b>Game window (GeForce NOW / Boosteroid)</b>", pick)
         form.addRow("Class:", self.game_class)
         form.addRow("Title:", self.game_title)
         self.attach_mode = QComboBox()
@@ -424,8 +424,10 @@ class SettingsDialog(QDialog):
         form.addRow(_note(
             "APT and EE2 attach only to a window whose title is exactly their 'Window title' setting "
             "(\"Path of Exile\" / \"Path of Exile 2\"), and that setting can't be reached before they attach. "
-            "GeForce NOW names its window e.g. \"Path of Exile 2 on GeForce NOW\", so Exile Bridge renames it "
-            "while the tray runs. GeForce NOW must run under XWayland."
+            "GeForce NOW names its window e.g. \"Path of Exile 2 on GeForce NOW\" and Boosteroid just "
+            "\"Boosteroid\", so Exile Bridge renames it while the tray runs. A Boosteroid window is named for "
+            "the active trade tool. The window must be under XWayland. "
+            "<b>Price check doesn't work on Boosteroid</b>: it can't copy text inside the cloud PC."
         ))
         form.addRow("Window title:", self.attach_mode)
         form.addRow("Rename to:", self.attach_title)
@@ -461,9 +463,9 @@ class SettingsDialog(QDialog):
         self.doc_result.setMaximumHeight(160)
         form = _form(w)
         form.addRow(_note(
-            "GeForce NOW can't share its clipboard with your PC, so the item goes through a Google Doc. "
+            "The cloud PC can't send its clipboard back to yours, so the item goes through a Google Doc. "
             "Share the doc as <b>Anyone with the link: Editor</b> and keep the link private. Set it as the "
-            "Steam overlay browser's home page inside GeForce NOW."
+            "Steam overlay browser's home page inside the cloud PC."
         ))
         form.addRow("Doc link:", self.doc_url)
         form.addRow("Read method:", self.doc_fetch)
@@ -652,7 +654,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(top)
         layout.addWidget(_note(
             "<b>Paste</b> works like the trade tools' own chat commands: the text goes on your clipboard, then "
-            "Ctrl+V is pressed in the game. GeForce NOW copies your clipboard to the game (one way only), which "
+            "Ctrl+V is pressed in the game. GeForce NOW / Boosteroid copy your clipboard to the game (one way only), which "
             "takes a moment: the sync wait is how long to wait before Ctrl+V. If the game pastes old or empty "
             "text, raise it. Your clipboard keeps the macro's text afterwards. <b>Type</b> presses each key "
             "instead, with the delays from the Price check tab."

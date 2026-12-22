@@ -206,9 +206,10 @@ class HyprlandPlatform(LinuxPlatform):
         return True
 
     def check_game(self, cfg: dict, game: Window, report: Report) -> None:
-        report(bool(game.native.get("xwayland")), "GeForce NOW runs under XWayland",
-               "APT/EE2 can't see native Wayland windows. Try: "
-               "flatpak override --user --nosocket=wayland com.nvidia.geforcenow")
+        hint = "APT/EE2 can't see native Wayland windows."
+        if "geforce" in game.cls.lower():
+            hint += " Try: flatpak override --user --nosocket=wayland com.nvidia.geforcenow"
+        report(bool(game.native.get("xwayland")), "game window runs under XWayland", hint)
         if cfg["attach"]["mode"] == "rename":
             report(x11.xprop_available(), "xprop installed (renames the window)", "Install xorg-xprop.")
 
